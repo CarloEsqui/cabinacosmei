@@ -24,10 +24,10 @@
    - un método que está en el detalle y no en los totales se muestra como renglón con total $0, y por lo tanto como descuadre;
    - **no se juzga** si el detalle no está listo, ni si el corte no tiene ningún pago en el detalle. Ese caso lo explica el modal ("solo se conserva su total por método").
    - **Comprobación previa:** sobre la copia, la versión anterior ya cuadraba en los 115 renglones de los 92 cortes (`pruebaMetodos`). La consulta de la auditoría da `0 | 0 | 0` en la copia. Con datos así, el cambio no hace aparecer ningún aviso nuevo.
-3. **DDP-M2 — Texto del aviso en cortes históricos. CORREGIDO el texto; la verificación sobre la BD real queda PENDIENTE.**
+3. **DDP-M2 — Texto del aviso en cortes históricos. CORREGIDO el texto y VERIFICADO sobre el respaldo real.**
    - **Pendiente:** "Revísalo antes de hacer el corte."
    - **Historial:** "Este corte se registró con ese total; el detalle se arma con los pagos ligados a él y no coincide."
-   - La Decisión A de la auditoría pide además correr su consulta sobre un respaldo real. Va junto con AJC-M2 y la condición 3 del Gate de CIT-C1.
+   - La consulta de la Decisión A, sobre una copia migrada del respaldo real del 2026-11-05, da `0 | 0 | 0`: ningún corte histórico mostrará el aviso. Ver "Respaldo real" en [evidencia-cancelar-servicio-cerrado-2026-12-01.md](evidencia-cancelar-servicio-cerrado-2026-12-01.md). Ese respaldo es anterior a la v0.2.0.
 4. **DDP-B1 — Los avisos de cita dejaban pasar mientras la consulta cargaba. CORREGIDO.**
    - "Agendar cita" se desactiva mientras se revisa el día, si hay clienta y fecha (`NuevaCitaModal.tsx`).
    - "Cerrar cita" exige que la revisión haya terminado (`CierreCitaModal.tsx`).
@@ -73,7 +73,7 @@ todas pasan
 ## Pendiente
 
 - La revisión de la interfaz por la cosmetóloga sobre la versión publicada (DDP-A1).
-- Las consultas de la auditoría (§6) sobre una copia de un respaldo real, junto con AJC-M2 y la condición 3 del Gate de CIT-C1. Se reportan solo los conteos.
+- En el respaldo real había 1 par de citas vivas de la misma clienta el mismo día: el aviso nuevo aparecerá en su detalle desde el primer día.
 
 ## Verificación de contrato
 

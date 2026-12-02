@@ -79,13 +79,13 @@
 |---|---|---|
 | 1 | Cumplida | spec §17: Decisión 1 (pagos) y Decisión 2 (inventario), con fecha 2026-12-01 |
 | 2 | Cumplida | la 0009 tiene una sola sentencia sobre `productos`; la 0010 tiene 4 `ADD` y 0 sentencias prohibidas; el `when` va en orden (CSC-A1) |
-| 3 | **Pendiente** | falta aplicar 0009 y 0010 sobre una copia de un respaldo **real**. En la copia de demostración: integridad ok, FK vacía y `SET NULL` |
+| 3 | Cumplida (respaldo del 2026-11-05) | ver "Respaldo real": integridad ok, FK vacía, conteos iguales, 0 cancelados, `SET NULL`, existe `cabina_antes_de_migrar_*` |
 | 4 | Cumplida | `saldoServicio` exige `estatus` en el tipo; typecheck verde; T1: `obtenerDetalle` da saldo 0 |
 | 5a | Cumplida | T5: `descartarMantenimiento` rechaza |
 | 5b | Cumplida | T5b: un pago con fuente distinta de dinero rechaza sin cambios |
 | 6 | Cumplida | Decisión 3 del dueño: notas y fotos se borran al cancelar. Pruebas T8 y T8b |
 | 7a | Cumplida | censo abajo, sin lectores agregados sin filtro |
-| 7b / 7c | Cumplida en el arnés; **pendiente en datos reales** | invariantes `[0,0,0,0,0,0]` |
+| 7b / 7c | Cumplida en el arnés y en el respaldo real | invariantes `[0,0,0,0,0,0]`; respaldo: 0 y 0 |
 | 8 | Cumplida, salvo la prueba de la interfaz | T1–T12 y AC-008 en 41/41; typecheck y build verdes; auditoría respondida aquí; addendum DES-M1 en `spec-descuentos-2026-11-06.md:350` |
 
 **Censo (condición 7a):**
@@ -142,6 +142,29 @@ OK    AC-008 + condición 7b/7c: invariantes en 0 [0,0,0,0,0,0]
 todas pasan
 ```
 
+## Respaldo real (2026-12-01): 0004 a 0010 sobre una copia
+
+Respaldo automático diario de la cabina del **2026-11-05**: 19 clientas reales, migraciones 0000–0003 aplicadas, servicio más reciente del mismo día. Se tomó una copia fuera del repo y se migró con el `migrate()` real de la app (`initDb`). Solo conteos:
+
+```text
+ANTES:   servicios 27  citas 30  productos 93  clientas 19  salidas 1  lotes 92  cortes 5  archivos 0
+migrate OK; junto a la base queda cabina_antes_de_migrar_<fecha>.sqlite3
+DESPUÉS: servicios 27  citas 30  productos 93  clientas 19  salidas 1  lotes 92  cortes 5  pagos 21
+__drizzle_migrations: 11
+PRAGMA integrity_check: ok | PRAGMA foreign_key_check: 0 filas
+0010: 4 columnas nullable sin default | cancelado_por -> usuarios|SET NULL | cancelados: 0 | FK pagos -> servicios_realizados: 1
+0009: notnull|default = 1|false | marcados: 0
+7b citas con más de un servicio: 0 | 7c caché de descuentos distinta: 0
+AJC-M2 cortes cuyo total no cuadra con su detalle: 0 | cortes sin pagos ligados: 0
+DDP-M2/M1 (al desplegar | total sin detalle | detalle sin renglón): 0 | 0 | 0
+grupos de pagos que se marcarían "¿Repetido?": 0
+pares de citas vivas de la misma clienta el mismo día: 1
+```
+
+**Límite:** el respaldo es de antes de que la cabina instalara la v0.2.0 (2026-11-09). No contiene el uso real posterior: los cortes con la liga por pago y la cita duplicada del incidente. La instalación vuelve a hacer su propio respaldo antes de migrar.
+
+**Lectura del último renglón:** al 5 de noviembre ya había un par de citas vivas de la misma clienta el mismo día. El detalle de esas citas mostrará el aviso nuevo. Puede ser legítimo; lo revisa la cosmetóloga.
+
 ## Lo que estas pruebas NO prueban (dicho para no sobrevenderlas)
 
 - **T3, neto cero en el corte siguiente.** La aserción "el corte siguiente no cuenta los cancelados antes de cortar" no corrió: tras T2 no quedaba nada que cortar y `registrarCorte` rechaza un corte vacío. Lo que sí se afirma es que salen del pendiente sin generar ajuste. Que el corte los ligue por ambos lados está probado en la evidencia AJC: `historial … 90/90`, con el caso #2 de la auditoría AJC.
@@ -151,7 +174,7 @@ todas pasan
 
 ## Pendiente
 
-- **Condición 3 y 7b/7c en datos reales.** Hay que aplicar 0009 y 0010 sobre una copia de un respaldo real de la cabina. Se reportan solo los conteos de §6 de la auditoría, y se agregan las filas en `APPLIED-MIGRATIONS.md` cuando la instalación abra con v0.3.0.
+- **`APPLIED-MIGRATIONS.md`:** se agregan las filas cuando la instalación abra con v0.3.0 (`__drizzle_migrations` = 11 en un respaldo posterior).
 - **Prueba de la interfaz (CSC-A2, punto 7).** El dueño decidió el 2026-12-01 que la cosmetóloga revise la versión publicada y que los fallos se atiendan con un release correctivo.
 - **Después del release:** la cosmetóloga cancela el servicio duplicado del incidente con "Cancelar servicio…" (motivo "Cita duplicada").
 

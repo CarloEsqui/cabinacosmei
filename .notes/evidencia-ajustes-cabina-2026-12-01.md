@@ -25,7 +25,7 @@
    - `corte.ts:256-258` ahora dice que la 0005 sí ligó esos pagos y que un corte sin filas es un corte que no tuvo pagos de dinero.
    - El mensaje del modal es "Este corte no tiene pagos registrados en detalle; solo se conserva su total por método".
    - Desde 2026-12-01 hay una red en pantalla: si los pagos de un método no suman su total, el desglose lo dice (ver la auditoría DDP).
-   - **Pendiente:** las dos consultas de §6 sobre una copia de un respaldo real (junto con la condición 3 del Gate de CIT-C1).
+   - Las dos consultas de §6 se corrieron sobre una copia migrada del respaldo real del 2026-11-05: 0 cortes que no cuadran y 0 cortes sin pagos ligados. Ver "Respaldo real" en [evidencia-cancelar-servicio-cerrado-2026-12-01.md](evidencia-cancelar-servicio-cerrado-2026-12-01.md).
 4. **AJC-M3 — El cierre no ofrecía cómo marcar productos a la venta. CORREGIDO**, opción (a) de la Decisión B.
    - "Productos vendidos" del cierre lista solo los marcados y tiene el enlace "Elegir productos a la venta" (`CierreCitaModal.tsx:336-350`). Abre `ProductosALaVentaModal` fuera del modal del cierre, para que quede encima.
    - El mensaje del servidor ya no sugiere registrarlo "como usado": "… es de uso en cabina. Márcalo como "Se vende en mostrador" para venderlo." (`serviciosRealizados.ts:231`).
@@ -95,7 +95,6 @@ todas pasan
 
 ## Pendiente antes de dar el release por verificado
 
-- **Consultas de AJC-M2 sobre una copia de un respaldo real.** Van junto con la condición 3 del Gate de CIT-C1 y se reportan solo como conteos.
 - **Prueba de la interfaz.** El dueño decidió el 2026-12-01 que la cosmetóloga revise la versión publicada y que los fallos se atiendan con un release correctivo.
 - **`APPLIED-MIGRATIONS.md`:** la fila de la 0009 se agrega cuando la instalación abra con v0.3.0 (`__drizzle_migrations` = 11).
 
