@@ -90,12 +90,16 @@ export function derivarEstatusPago(total: number, cobrado: number): EstatusPago 
   return "pendiente";
 }
 
-/** Saldo de un servicio. El "cancelado" legado (cierre viejo) no debe nada. */
+/**
+ * Saldo de un servicio. El "cancelado" legado de estatus_pago (cierre viejo) no debe nada, y un
+ * servicio con estatus "cancelado" (0010, CIT-C1) tampoco: su estatus_pago queda congelado. El
+ * estatus es OBLIGATORIO (Gate de CIT-C1, condición 4): un lector que no lo pase no compila.
+ */
 export function saldoServicio(
-  s: MontosTicket & { estatusPago: string },
+  s: MontosTicket & { estatusPago: string; estatus: string },
   cobrado: number,
 ): number {
-  if (s.estatusPago === "cancelado") return 0;
+  if (s.estatusPago === "cancelado" || s.estatus === "cancelado") return 0;
   return Math.max(0, redondearDinero(totalTicket(s) - cobrado));
 }
 
@@ -139,6 +143,7 @@ export function saldosPorCliente(db: Pick<DbOTx, "select">, clienteIds?: string[
       descuentoServicio: serviciosRealizados.descuentoServicio,
       descuentoProductos: serviciosRealizados.descuentoProductos,
       estatusPago: serviciosRealizados.estatusPago,
+      estatus: serviciosRealizados.estatus,
     })
     .from(serviciosRealizados)
     .where(and(...condiciones))
@@ -368,7 +373,11 @@ export function recalcularEstatusEnTx(tx: DbOTx, servicioId: string) {
   if (!s) throw new Error("El servicio realizado no existe.");
   const total = totalTicket(s);
   const cobrado = cobradoPorServicio(tx, [servicioId]).get(servicioId) ?? 0;
-  if (s.estatusPago === "cancelado") return { total, cobrado, saldo: 0, estatusPago: s.estatusPago };
+  // Legado, o servicio cancelado (CIT-C1): el documento queda congelado y no se vuelve a evaluar,
+  // igual que una venta cancelada (recalcularEstatusVentaEnTx).
+  if (s.estatusPago === "cancelado" || s.estatus === "cancelado") {
+    return { total, cobrado, saldo: 0, estatusPago: s.estatusPago };
+  }
   const estatusPago = derivarEstatusPago(total, cobrado);
   if (estatusPago !== s.estatusPago) {
     tx.update(serviciosRealizados)
@@ -604,10 +613,11 @@ export function cancelarPagoEnTx(tx: DbOTx, pagoId: string, motivo: string, usua
  */
 export async function estadoCuentaCita(citaId: string): Promise<EstadoCuentaCita> {
   const db = getDb();
+  // CIT-C1: también el servicio cancelado, para que el detalle muestre su ticket congelado.
   const servicio = db
     .select()
     .from(serviciosRealizados)
-    .where(and(eq(serviciosRealizados.citaId, citaId), eq(serviciosRealizados.estatus, "cerrado")))
+    .where(and(eq(serviciosRealizados.citaId, citaId), inArray(serviciosRealizados.estatus, ["cerrado", "cancelado"])))
     .get();
 
   const filas = db
@@ -644,9 +654,19 @@ export async function estadoCuentaCita(citaId: string): Promise<EstadoCuentaCita
     };
   }
   const cobrado = cobradoPorServicio(db, [servicio.id]).get(servicio.id) ?? 0;
+  const cancelado = servicio.estatus === "cancelado";
   return {
     pagos: lista,
-    cerrada: true,
+    cerrada: !cancelado,
+    ...(cancelado
+      ? {
+          servicioCancelado: {
+            fecha: servicio.canceladoAt ? fechaLocalIso(servicio.canceladoAt) : null,
+            motivo: servicio.motivoCancelacion,
+            inventarioDevuelto: servicio.inventarioDevuelto,
+          },
+        }
+      : {}),
     servicioRealizadoId: servicio.id,
     estatusPago: servicio.estatusPago,
     tieneComprobante: await tieneComprobante(servicio.id),
@@ -705,6 +725,9 @@ function textoDescuento(d: { aplicaA: string; modo: string; valor: number; monto
  * invariante de AC-007 (caché = Σ monto aplicado por base) se cumple por construcción.
  */
 function recalcularCacheDescuentosEnTx(tx: DbOTx, servicioId: string) {
+  // CIT-C1 (VEN-M1): la caché de un servicio cancelado queda congelada.
+  const actual = tx.select({ estatus: serviciosRealizados.estatus }).from(serviciosRealizados).where(eq(serviciosRealizados.id, servicioId)).get();
+  if (actual?.estatus === "cancelado") return;
   const filas = tx
     .select({ aplicaA: descuentosServicio.aplicaA, monto: descuentosServicio.monto })
     .from(descuentosServicio)
@@ -1157,4 +1180,23 @@ async function registrarAbonoVenta(ventaId: string, input: AbonoInput, usuarioId
       });
     }
   });
+}
+
+/**
+ * CIT-C1 (spec §21.3, paso 2): pagos vigentes que pertenecen a un servicio, los ligados a él y los
+ * anticipos de su cita que aún no se ligaron. Lector de `pagos` dentro de cobros.ts (Gate del cobro,
+ * condición 6). Incluye la fuente: la cancelación falla cerrada con una fuente que no sea dinero.
+ */
+export function pagosVigentesDeServicio(
+  tx: Pick<DbOTx, "select">,
+  servicioId: string,
+  citaId: string | null,
+): { id: string; monto: number; fuente: string; corteId: string | null }[] {
+  const deLaCita = citaId ? and(eq(pagos.citaId, citaId), isNull(pagos.servicioRealizadoId)) : undefined;
+  return tx
+    .select({ id: pagos.id, monto: pagos.monto, fuente: pagos.fuente, corteId: pagos.corteId })
+    .from(pagos)
+    .where(and(eq(pagos.estatus, "cobrado"), deLaCita ? or(eq(pagos.servicioRealizadoId, servicioId), deLaCita) : eq(pagos.servicioRealizadoId, servicioId)))
+    .orderBy(pagos.createdAt)
+    .all();
 }

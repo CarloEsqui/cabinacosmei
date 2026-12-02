@@ -65,6 +65,7 @@ export async function crearProducto(input: ProductoInput, usuarioId?: string) {
       contenidoCantidad: input.contenidoCantidad ?? null,
       contenidoUnidad: input.contenidoUnidad || null,
       modoConsumo: input.modoConsumo,
+      seVendeMostrador: input.seVendeMostrador ?? false,
       activo: input.activo,
       observaciones: input.observaciones || null,
     })
@@ -96,6 +97,7 @@ export async function actualizarProducto(id: string, input: ProductoInput, usuar
       contenidoCantidad: input.contenidoCantidad ?? null,
       contenidoUnidad: input.contenidoUnidad || null,
       modoConsumo: input.modoConsumo,
+      ...(input.seVendeMostrador !== undefined ? { seVendeMostrador: input.seVendeMostrador } : {}),
       activo: input.activo,
       observaciones: input.observaciones || null,
       updatedAt: new Date(),
@@ -134,6 +136,22 @@ export async function setActivoProducto(id: string, activo: boolean, usuarioId?:
     accion: activo ? "producto_activado" : "producto_desactivado",
     entidadTipo: "producto",
     entidadId: id,
+  });
+  return db.select().from(productos).where(eq(productos.id, id)).get();
+}
+
+/** 0009: marca o desmarca un producto para venderse (punto de venta y cierre de cita). */
+export async function setVentaMostradorProducto(id: string, seVende: boolean, usuarioId?: string) {
+  const db = getDb();
+  const actual = db.select({ nombre: productos.nombre }).from(productos).where(eq(productos.id, id)).get();
+  if (!actual) throw new Error("El producto no existe.");
+  db.update(productos).set({ seVendeMostrador: seVende, updatedAt: new Date() }).where(eq(productos.id, id)).run();
+  registrarAccion(db, {
+    usuarioId,
+    accion: seVende ? "producto_a_la_venta" : "producto_solo_cabina",
+    entidadTipo: "producto",
+    entidadId: id,
+    detalle: actual.nombre,
   });
   return db.select().from(productos).where(eq(productos.id, id)).get();
 }

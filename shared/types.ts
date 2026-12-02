@@ -45,6 +45,8 @@ export interface Producto {
   contenidoUnidad: string | null;
   /** "pieza": consumir descuenta 1 pieza. "contenido": consumir se captura en ml/g y descuenta la fracción. */
   modoConsumo: string;
+  /** 0009: se ofrece en el punto de venta y en "Productos vendidos" del cierre. Si no, es de uso en cabina. */
+  seVendeMostrador: boolean;
   activo: boolean;
   observaciones: string | null;
 }
@@ -144,6 +146,8 @@ export interface CitaRow {
   esMantenimiento: boolean;
   notas: string | null;
   servicioRealizadoId: string | null;
+  /** CIT-C1: el servicio cerrado de esta cita se canceló (servicioRealizadoId queda null). */
+  servicioCanceladoId: string | null;
   /** Saldo pendiente de esa cita ya cerrada (0 si aún no se cierra, está pagada o fue cancelada). */
   saldoPendiente: number;
 }
@@ -187,11 +191,14 @@ export interface DetalleServicioRealizado {
   estatusPago: string;
   estatus: string;
   observaciones: string | null;
-  productosConsumidos: { productoNombre: string; cantidad: number }[];
-  productosVendidos: { productoNombre: string; cantidad: number; precioUnitario: number | null }[];
+  /** devuelto: en un servicio cancelado, la línea regresó al stock (CIT-C1). */
+  productosConsumidos: { productoNombre: string; cantidad: number; devuelto: boolean }[];
+  productosVendidos: { productoNombre: string; cantidad: number; precioUnitario: number | null; devuelto: boolean }[];
   pagos: { fecha: string; monto: number; metodoPago: string }[];
   totalCobrado: number;
   saldoPendiente: number;
+  /** CIT-C1: datos de la cancelación, si el servicio se canceló. */
+  cancelacion?: { fecha: string | null; motivo: string | null; inventarioDevuelto: boolean | null };
 }
 
 /** Un pago tal como lo ve el detalle de la cita (cobro v2). */
@@ -223,6 +230,8 @@ export interface EstadoCuentaCita {
   totalProductos: number;
   descuentoProductos: number;
   descuentos: DescuentoRow[];
+  /** CIT-C1: el servicio de la cita se canceló (cerrada = false, saldo 0, ticket congelado). */
+  servicioCancelado?: { fecha: string | null; motivo: string | null; inventarioDevuelto: boolean | null };
 }
 
 export interface DesgloseMetodo {
@@ -242,6 +251,29 @@ export interface CorteResumenPendiente {
   // Informativo, no suma (Gate del cobro, condición 14): anticipos cobrados de citas que no se han
   // cerrado. Si la cita se canceló y nadie lo resolvió, aquí no se pierde de vista.
   anticiposSinAplicar: { cantidad: number; total: number };
+}
+
+/** Un pago (o ajuste por cancelación) dentro de un corte: de quién es y por qué. */
+export interface PagoCorteRow {
+  id: string;
+  tipo: "cobro" | "ajuste";
+  fecha: string;
+  /** HH:MM en que se registró el cobro, o en que se canceló (ajuste). */
+  hora: string;
+  clienteNombre: string | null;
+  clienteCodigo: string | null;
+  /** Venta sin clienta: nombre de referencia que se capturó, si hay. */
+  nombreReferencia: string | null;
+  concepto: string;
+  /** "Limpieza facial", "Anticipo · Limpieza facial", "Venta VTA-0012". */
+  descripcion: string;
+  metodoPago: string;
+  /** Negativo en los ajustes. */
+  monto: number;
+  /** Cobro que contó en este corte y se canceló después (su ajuste va en un corte posterior). */
+  canceladoDespues: boolean;
+  ventaMostradorId: string | null;
+  citaId: string | null;
 }
 
 export interface CorteRow {

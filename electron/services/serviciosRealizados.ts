@@ -1,18 +1,21 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
-import { and, eq, like } from "drizzle-orm";
+import { and, eq, inArray, like, sql } from "drizzle-orm";
 import { getDb } from "../db";
-import { serviciosRealizados, citas, clientes, serviciosCatalogo, productos, salidasInventario } from "../db/schema";
+import { serviciosRealizados, citas, clientes, serviciosCatalogo, productos, salidasInventario, archivos } from "../db/schema";
 import { crearCarpetaServicio, rutaDentroDe } from "./folders";
 import { asegurarCarpetaCliente } from "./clientes";
-import { tieneComprobante } from "./archivos";
-import { registrarSalidaEnTx, verificarStockSuficiente } from "./inventario";
+import { borrarArchivosFisicos, eliminarFilasArchivosEnTx, tieneComprobante } from "./archivos";
+import { cancelarSalidaEnTx, registrarSalidaEnTx, verificarStockSuficiente } from "./inventario";
+import { verificarPin } from "./auth";
 import { obtenerConfig } from "./config";
 import {
   TOLERANCIA,
   aplicarAnticiposEnTx,
   aplicarDescuentoEnTx,
+  cancelarPagoEnTx,
   descuentosVigentes,
+  pagosVigentesDeServicio,
   anticiposSinAplicar,
   cobradoPorServicio,
   pagosCobradosDeServicio,
@@ -25,7 +28,7 @@ import {
 } from "./cobros";
 import { registrarAccion } from "./bitacora";
 import { sumarDiasIso, fechaLocalIso } from "../../shared/fechas";
-import type { CierreCitaInput } from "../../shared/schemas";
+import type { CancelarServicioInput, CierreCitaInput } from "../../shared/schemas";
 import { requiereEvidencia } from "../../shared/schemas";
 import { calcularDescuento, validarDescuento } from "../../shared/descuentos";
 import type { ServicioRealizado, DetalleServicioRealizado } from "../../shared/types";
@@ -107,6 +110,8 @@ export async function abrirCierre(citaId: string): Promise<ServicioRealizado> {
     .from(serviciosRealizados)
     .where(eq(serviciosRealizados.citaId, citaId))
     .get();
+  // CIT-C1 (FR-008): un servicio cancelado no se reabre ni se vuelve a cerrar.
+  if (existente?.estatus === "cancelado") throw new Error("El servicio de esta cita se canceló; agenda una cita nueva.");
   if (existente) return mapear(existente);
 
   const cita = db.select().from(citas).where(eq(citas.id, citaId)).get();
@@ -186,6 +191,7 @@ export async function cerrarCita(input: CierreCitaInput, usuarioId?: string): Pr
     .get();
   if (!servicio) throw new Error("El servicio realizado no existe.");
   if (servicio.estatus === "cerrado") throw new Error("Esta cita ya fue cerrada.");
+  if (servicio.estatus !== "abierto") throw new Error("El servicio de esta cita se canceló; no se puede cerrar.");
   const citaId = servicio.citaId;
 
   // Addendum 2026-11-05 (reemplaza BR-008): el comprobante es evidencia opcional. Efectivo no pide
@@ -211,6 +217,22 @@ export async function cerrarCita(input: CierreCitaInput, usuarioId?: string): Pr
   // Pre-chequeo de stock ANTES de abrir la transacción: da un mensaje claro nombrando todos los
   // faltantes de una vez. Aun así el descuento real vive dentro de la transacción de cierre, así
   // que un fallo posterior (o una carrera contra otra salida) revierte todo sin dejar estado sucio.
+  // 0009: solo se venden productos marcados "Se vende en mostrador"; los de uso en cabina pueden
+  // consumirse en el servicio, pero no venderse (2026-12-01).
+  const idsVendidos = [...new Set(input.productosVendidos.map((p) => p.productoId))];
+  if (idsVendidos.length > 0) {
+    const noALaVenta = db
+      .select({ nombre: productos.nombre })
+      .from(productos)
+      .where(and(inArray(productos.id, idsVendidos), eq(productos.seVendeMostrador, false)))
+      .all();
+    if (noALaVenta.length > 0) {
+      throw new Error(
+        `${noALaVenta.map((p) => p.nombre).join(", ")} ${noALaVenta.length === 1 ? "es" : "son"} de uso en cabina. Márcalo como "Se vende en mostrador" para venderlo.`,
+      );
+    }
+  }
+
   const aDescontar = [...consumidosEnPiezas, ...input.productosVendidos];
   const faltantes = verificarStockSuficiente(aDescontar);
   if (faltantes.length > 0) {
@@ -288,6 +310,7 @@ export async function cerrarCita(input: CierreCitaInput, usuarioId?: string): Pr
       .where(eq(serviciosRealizados.id, servicio.id))
       .get();
     if (actual?.estatus === "cerrado") throw new Error("Esta cita ya fue cerrada.");
+    if (actual?.estatus !== "abierto") throw new Error("El servicio de esta cita se canceló; no se puede cerrar.");
 
     for (const p of consumidosEnPiezas) {
       registrarSalidaEnTx(
@@ -430,15 +453,24 @@ export async function obtenerDetalle(servicioRealizadoId: string): Promise<Detal
     .where(eq(serviciosRealizados.id, servicioRealizadoId))
     .get();
   if (!servicio) return null;
+  // CIT-C1 (FR-007): en un servicio cancelado también se listan las líneas que regresaron al stock.
+  const cancelado = servicio.estatus === "cancelado";
+  const estatusLineas = cancelado
+    ? inArray(salidasInventario.estatus, ["vigente", "cancelada"])
+    : eq(salidasInventario.estatus, "vigente");
 
   const productosConsumidos = db
-    .select({ productoNombre: productos.nombre, cantidad: salidasInventario.cantidad })
+    .select({
+      productoNombre: productos.nombre,
+      cantidad: salidasInventario.cantidad,
+      devuelto: sql<boolean>`${salidasInventario.estatus} = 'cancelada'`.mapWith(Boolean),
+    })
     .from(salidasInventario)
     .innerJoin(productos, eq(salidasInventario.productoId, productos.id))
     .where(
       and(
         eq(salidasInventario.servicioRealizadoId, servicioRealizadoId),
-        eq(salidasInventario.estatus, "vigente"),
+        estatusLineas,
         eq(salidasInventario.tipoSalida, "consumo_servicio"),
       ),
     )
@@ -449,13 +481,14 @@ export async function obtenerDetalle(servicioRealizadoId: string): Promise<Detal
       productoNombre: productos.nombre,
       cantidad: salidasInventario.cantidad,
       precioUnitario: salidasInventario.precioUnitarioVenta,
+      devuelto: sql<boolean>`${salidasInventario.estatus} = 'cancelada'`.mapWith(Boolean),
     })
     .from(salidasInventario)
     .innerJoin(productos, eq(salidasInventario.productoId, productos.id))
     .where(
       and(
         eq(salidasInventario.servicioRealizadoId, servicioRealizadoId),
-        eq(salidasInventario.estatus, "vigente"),
+        estatusLineas,
         eq(salidasInventario.tipoSalida, "venta"),
       ),
     )
@@ -481,6 +514,15 @@ export async function obtenerDetalle(servicioRealizadoId: string): Promise<Detal
     pagos: pagosFilas,
     totalCobrado,
     saldoPendiente: saldoServicio(servicio, totalCobrado),
+    ...(cancelado
+      ? {
+          cancelacion: {
+            fecha: servicio.canceladoAt ? fechaLocalIso(servicio.canceladoAt) : null,
+            motivo: servicio.motivoCancelacion,
+            inventarioDevuelto: servicio.inventarioDevuelto,
+          },
+        }
+      : {}),
   };
 }
 
@@ -516,4 +558,159 @@ export async function actualizarObservacionesServicio(
       detalle: `${s.codigo} · notas del tratamiento actualizadas`,
     });
   });
+}
+
+// ---------------------------------------------------------------------------
+// Cancelar servicio cerrado (CIT-C1; spec .notes/spec-cancelar-servicio-cerrado-2026-12-01.md §21.3,
+// Gate .notes/gate-001-cancelar-servicio-cerrado-2026-12-01.md). Espejo de ventasMostrador.cancelarVenta.
+// ---------------------------------------------------------------------------
+
+// Mismas categorías que CATEGORIA_FOTO de fichasClinicas.ts; ese módulo no se importa desde aquí
+// (Gate de la ficha, condición 13).
+const CATEGORIAS_FOTO_SERVICIO = ["foto_antes", "foto_despues"];
+
+// La transacción real de drizzle: además de leer y escribir, borra las filas de fotos.
+type TxCancelacion = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
+
+/**
+ * Todo dentro de UNA transacción, en el orden del spec (§21.3): primero el servicio (para que el
+ * recálculo de cada pago encuentre el documento congelado), luego pagos, inventario, cita, fotos y
+ * bitácora. Devuelve las rutas de fotos a borrar del disco DESPUÉS del commit.
+ */
+export function cancelarServicioCerradoEnTx(
+  tx: TxCancelacion,
+  input: Omit<CancelarServicioInput, "pin">,
+  hoy: string,
+  usuarioId?: string,
+): string[] {
+  const motivo = input.motivo.trim();
+  const s = tx.select().from(serviciosRealizados).where(eq(serviciosRealizados.id, input.servicioRealizadoId)).get();
+  if (!s) throw new Error("El servicio no existe.");
+  if (s.estatus === "cancelado") throw new Error("Este servicio ya estaba cancelado.");
+  if (s.estatus !== "cerrado") throw new Error("Este servicio no está cerrado.");
+
+  // FR-002/FR-006 (Decisión 1): se cancelan TODOS los pagos vigentes, y deben ser los mismos que la
+  // usuaria vio al confirmar.
+  const vigentes = pagosVigentesDeServicio(tx, s.id, s.citaId);
+  // Gate, condición 5b: el corte y la reversa solo entienden dinero; otra fuente falla cerrada.
+  if (vigentes.some((p) => p.fuente !== "dinero")) {
+    throw new Error("Este servicio tiene un pago que no es en dinero; todavía no se puede cancelar desde la app.");
+  }
+  const esperados = new Set(input.pagosEsperados);
+  if (vigentes.length !== esperados.size || vigentes.some((p) => !esperados.has(p.id))) {
+    throw new Error("Los pagos de este servicio cambiaron mientras confirmabas; vuelve a abrir la cancelación.");
+  }
+
+  // FR-005 (Decisión 2): si hay productos, la usuaria debe haber elegido qué pasa con ellos.
+  const salidas = tx
+    .select({ id: salidasInventario.id, folio: salidasInventario.folio })
+    .from(salidasInventario)
+    .where(and(eq(salidasInventario.servicioRealizadoId, s.id), eq(salidasInventario.estatus, "vigente")))
+    .all();
+  if (salidas.length > 0 && input.devolverInventario === undefined) {
+    throw new Error("Elige si los productos de este servicio regresan al inventario.");
+  }
+  const devolver = salidas.length > 0 ? input.devolverInventario === true : null;
+
+  // Decisión 3 (condición 6 del Gate): las notas y fotos del tratamiento se borran.
+  const fotos = tx
+    .select({ id: archivos.id })
+    .from(archivos)
+    .where(
+      and(
+        eq(archivos.entidadTipo, "servicio_realizado"),
+        eq(archivos.entidadId, s.id),
+        inArray(archivos.categoria, CATEGORIAS_FOTO_SERVICIO),
+      ),
+    )
+    .all();
+  const teniaNotas = !!s.observaciones?.trim();
+
+  // 1) Primero el servicio.
+  tx.update(serviciosRealizados)
+    .set({
+      estatus: "cancelado",
+      canceladoAt: new Date(),
+      motivoCancelacion: motivo,
+      canceladoPor: usuarioId || null,
+      inventarioDevuelto: devolver,
+      observaciones: null,
+      updatedAt: new Date(),
+    })
+    .where(eq(serviciosRealizados.id, s.id))
+    .run();
+
+  // 2) Pagos: cada uno deja su pago_cancelado; si ya estaba cortado, sale como ajuste.
+  for (const p of vigentes) cancelarPagoEnTx(tx, p.id, `Servicio ${s.codigoServicio} cancelado: ${motivo}`, usuarioId);
+
+  // 3) Inventario: una salida por folio basta (cancelarSalidaEnTx resuelve el grupo folio + servicio).
+  if (devolver) {
+    const porFolio = new Map<string, string>();
+    for (const sal of salidas) if (!porFolio.has(sal.folio ?? sal.id)) porFolio.set(sal.folio ?? sal.id, sal.id);
+    for (const salidaId of porFolio.values()) {
+      cancelarSalidaEnTx(tx, salidaId, `Servicio ${s.codigoServicio} cancelado`, hoy, usuarioId, { permitirLigadasAServicio: true });
+    }
+  }
+
+  // 4) La cita.
+  const cita = s.citaId ? tx.select().from(citas).where(eq(citas.id, s.citaId)).get() : undefined;
+  if (cita) tx.update(citas).set({ estado: "cancelada", updatedAt: new Date() }).where(eq(citas.id, cita.id)).run();
+
+  // 5) Estatus de pago: no escribe nada (congelado), pero se respeta COB-B4 a la letra.
+  recalcularEstatusEnTx(tx, s.id);
+
+  // 6) Fotos: filas dentro de la transacción; los archivos, después del commit.
+  const rutas = eliminarFilasArchivosEnTx(tx, fotos.map((f) => f.id));
+
+  const cliente = tx.select({ codigo: clientes.codigoCliente }).from(clientes).where(eq(clientes.id, s.clienteId)).get();
+  const totalPagos = redondearDinero(vigentes.reduce((acc, p) => acc + p.monto, 0));
+  const cortados = vigentes.filter((p) => p.corteId).length;
+  const inventario = devolver === null ? "sin productos" : devolver ? "devuelto" : "conservado";
+  // CSC-B3: decir exactamente qué se borró.
+  const partes = [teniaNotas ? "notas" : "", fotos.length > 0 ? `${fotos.length} foto(s)` : ""].filter(Boolean);
+  const borrado = partes.length > 0 ? ` · ${partes.join(" y ")} borradas` : "";
+  registrarAccion(tx, {
+    usuarioId,
+    accion: "servicio_cancelado",
+    entidadTipo: "servicio_realizado",
+    entidadId: s.id,
+    detalle:
+      `${s.codigoServicio} · ${cita?.fecha ?? s.fecha} · ${cliente?.codigo ?? "clienta"} · total $${totalTicket(s).toFixed(2)}` +
+      ` · ${vigentes.length} pago(s) cancelado(s) $${totalPagos.toFixed(2)}${cortados ? ` (${cortados} ya cortado(s))` : ""}` +
+      ` · inventario ${inventario}${borrado} · motivo: ${motivo}`,
+  });
+  return rutas;
+}
+
+/**
+ * IPC serviciosRealizados:cancelar. PIN fuera de la transacción, como cancelarVenta. Devuelve cuántas
+ * fotos no se pudieron quitar del disco (CSC-M1), como `borrarFicha`, para que la UI lo diga.
+ */
+export async function cancelarServicioCerrado(
+  input: CancelarServicioInput,
+  usuarioId?: string,
+): Promise<{ fotosNoBorradas: number }> {
+  if (!(await verificarPin(input.pin))) throw new Error("El PIN de acceso no es correcto.");
+  const db = getDb();
+  const hoy = fechaLocalIso();
+  const rutas = db.transaction((tx) => cancelarServicioCerradoEnTx(tx, input, hoy, usuarioId));
+  let fallidos: number;
+  try {
+    fallidos = await borrarArchivosFisicos(rutas);
+  } catch {
+    // La cancelación ya quedó confirmada: un fallo aquí (p. ej. leer la configuración) no debe
+    // convertirse en error de la operación; se cuenta como fotos no borradas y queda constancia.
+    fallidos = rutas.length;
+  }
+  if (fallidos > 0) {
+    // La cancelación ya quedó; solo se deja constancia de lo que no se pudo quitar del disco.
+    registrarAccion(db, {
+      usuarioId,
+      accion: "fotos_servicio_no_borradas",
+      entidadTipo: "servicio_realizado",
+      entidadId: input.servicioRealizadoId,
+      detalle: `${fallidos} foto(s) del servicio cancelado no se pudieron quitar del disco`,
+    });
+  }
+  return { fotosNoBorradas: fallidos };
 }

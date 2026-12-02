@@ -79,6 +79,7 @@ function carteraPorAntiguedad(): CarteraAntiguedadFila[] {
       descuentoServicio: serviciosRealizados.descuentoServicio,
       descuentoProductos: serviciosRealizados.descuentoProductos,
       estatusPago: serviciosRealizados.estatusPago,
+      estatus: serviciosRealizados.estatus,
       fecha: serviciosRealizados.fecha,
     })
     .from(serviciosRealizados)
@@ -135,6 +136,7 @@ export function carteraDetallePorCliente(): CarteraClienteFila[] {
       descuentoServicio: serviciosRealizados.descuentoServicio,
       descuentoProductos: serviciosRealizados.descuentoProductos,
       estatusPago: serviciosRealizados.estatusPago,
+      estatus: serviciosRealizados.estatus,
       fecha: serviciosRealizados.fecha,
     })
     .from(serviciosRealizados)

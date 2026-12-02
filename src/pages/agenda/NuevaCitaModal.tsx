@@ -12,6 +12,8 @@ import type { CitaInput } from "@shared/schemas";
 import type { CitaRow } from "@shared/types";
 import { fechaLocalIso } from "@shared/fechas";
 import { AlertaError } from "@/components/ui/alerta-error";
+import { AvisoCitaDuplicada } from "@/components/AvisoDuplicado";
+import { otrasCitasDelDia } from "@shared/duplicados";
 
 interface NuevaCitaModalProps {
   open: boolean;
@@ -64,6 +66,24 @@ export function NuevaCitaModal({
   const [form, setForm] = useState<CitaInput>(vacio);
   const [error, setError] = useState<string | null>(null);
   const [nuevaClienta, setNuevaClienta] = useState(false);
+
+  // 2026-12-01: ¿la clienta ya tiene otra cita viva ese día? Caso real: una cita capturada dos
+  // veces terminó cerrada y cobrada dos veces. Se avisa y se pide confirmar; no se bloquea.
+  const {
+    data: citasDelDia = [],
+    isPending: revisandoDia,
+    isError: errorDia,
+  } = useQuery({
+    queryKey: ["citas", "delDia", form.clienteId, form.fecha],
+    queryFn: () =>
+      window.api.citas.listar({ clienteId: form.clienteId, fechaDesde: form.fecha, fechaHasta: form.fecha }),
+    enabled: open && !!form.clienteId && !!form.fecha,
+  });
+  const otras = otrasCitasDelDia(citasDelDia, citaEditar?.id);
+  // DDP-B1: mientras se revisa no se deja pasar (sin clienta o fecha la consulta no corre).
+  const revisando = !!form.clienteId && !!form.fecha && revisandoDia && !errorDia;
+  const [aceptaOtra, setAceptaOtra] = useState(false);
+  useEffect(() => setAceptaOtra(false), [form.clienteId, form.fecha, open]);
 
   // El modal permanece montado incluso cerrado (para animaciones), así que `form` no puede
   // inicializarse una sola vez desde las props: cada vez que se abre con una fecha/hora/cliente
@@ -178,9 +198,25 @@ export function NuevaCitaModal({
             <Input value={form.notas} onChange={(e) => setForm({ ...form, notas: e.target.value })} />
           </div>
 
+          <AvisoCitaDuplicada
+            titulo="Esta clienta ya tiene cita ese día"
+            citas={otras}
+            confirmado={aceptaOtra}
+            onConfirmar={setAceptaOtra}
+            textoCasilla="Es otra cita, no la misma"
+          />
+
+          {errorDia && (
+            <p className="text-xs text-ink-500">No se pudo revisar si la clienta ya tiene cita ese día.</p>
+          )}
+
           {error && <AlertaError mensaje={error} />}
 
-          <Button type="submit" disabled={crear.isPending} className="mt-2">
+          <Button
+            type="submit"
+            disabled={crear.isPending || revisando || (otras.length > 0 && !aceptaOtra)}
+            className="mt-2"
+          >
             {citaEditar ? "Guardar nueva fecha" : "Agendar cita"}
           </Button>
         </form>

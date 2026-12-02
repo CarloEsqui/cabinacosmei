@@ -36,6 +36,8 @@ export function invalidarDinero(queryClient: ReturnType<typeof useQueryClient>) 
     "estadoCuentaCita",
     "detalleServicio",
     "corteResumenPendiente",
+    // Un pago cortado que se cancela cambia su marca "Cancelado después" en el detalle del corte.
+    "corteHistorial",
     "dashboardResumen",
     "resumenCliente",
     "clientes",
@@ -75,7 +77,9 @@ export function PagosDeCita({ cita, cobrarAlAbrir = false }: { cita: CitaRow; co
   const puedeAnticipo = !cuenta.cerrada && activa;
   // Spec de descuentos, FR-005: la misma acción del cierre, sobre una cita ya cerrada. Sin PIN.
   const puedeDescontar = cuenta.cerrada && cuenta.estatusPago !== "cancelado";
-  if (!cuenta.cerrada && !puedeAnticipo && cuenta.pagos.length === 0) return null;
+  // CSC-M2: el servicio cancelado se muestra como ticket congelado, en solo lectura.
+  const cancelado = !!cuenta.servicioCancelado;
+  if (!cuenta.cerrada && !cancelado && !puedeAnticipo && cuenta.pagos.length === 0) return null;
 
   async function quitarDescuento(d: DescuentoRow) {
     const r = await confirm({
@@ -96,9 +100,14 @@ export function PagosDeCita({ cita, cobrarAlAbrir = false }: { cita: CitaRow; co
 
   return (
     <div className="flex flex-col gap-3">
-      {cuenta.cerrada && cuenta.descuentos.length > 0 && <DesgloseTicket cuenta={cuenta} onQuitar={quitarDescuento} />}
+      {(cuenta.cerrada || cancelado) && cuenta.descuentos.length > 0 && (
+        <DesgloseTicket cuenta={cuenta} onQuitar={cancelado ? undefined : quitarDescuento} />
+      )}
 
-      {cuenta.cerrada && (
+      {cancelado && (
+        <p className="text-xs text-ink-500">Ticket del servicio cancelado: ya no cuenta como venta ni como saldo.</p>
+      )}
+      {(cuenta.cerrada || cancelado) && (
         <div className="grid grid-cols-3 gap-3 text-center">
           <Dato label="Total" valor={formatMoneda(cuenta.total)} />
           <Dato label="Cobrado" valor={formatMoneda(cuenta.cobrado)} />
@@ -113,7 +122,7 @@ export function PagosDeCita({ cita, cobrarAlAbrir = false }: { cita: CitaRow; co
       {(cuenta.pagos.length > 0 || puedeAnticipo) && (
         <div>
           <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-ink-500">
-            {cuenta.cerrada ? "Pagos" : "Anticipos"}
+            {cuenta.cerrada || cuenta.servicioCancelado ? "Pagos" : "Anticipos"}
           </h3>
           {cuenta.pagos.length === 0 && <p className="text-xs text-ink-500">Sin anticipos.</p>}
           <ul className="flex flex-col gap-1 text-sm text-ink-700">
@@ -401,7 +410,7 @@ function PanelRegistrar({
 }
 
 /** Servicio, productos y sus descuentos vigentes, con la acción de quitar al lado (FR-006). */
-function DesgloseTicket({ cuenta, onQuitar }: { cuenta: EstadoCuentaCita; onQuitar: (d: DescuentoRow) => void }) {
+function DesgloseTicket({ cuenta, onQuitar }: { cuenta: EstadoCuentaCita; onQuitar?: (d: DescuentoRow) => void }) {
   const fila = (texto: string, monto: number, extra?: React.ReactNode, verde = false) => (
     <div className={`flex items-center justify-between gap-2 ${verde ? "text-success-500" : "text-ink-700"}`}>
       <span className="flex min-w-0 items-center gap-2">
@@ -411,11 +420,12 @@ function DesgloseTicket({ cuenta, onQuitar }: { cuenta: EstadoCuentaCita; onQuit
       <span className="tabular-nums">{verde ? `− ${formatMoneda(monto)}` : formatMoneda(monto)}</span>
     </div>
   );
-  const quitar = (d: DescuentoRow) => (
-    <button type="button" className="shrink-0 text-xs text-ink-400 underline hover:text-danger-500" onClick={() => onQuitar(d)}>
-      Quitar
-    </button>
-  );
+  const quitar = (d: DescuentoRow) =>
+    onQuitar ? (
+      <button type="button" className="shrink-0 text-xs text-ink-400 underline hover:text-danger-500" onClick={() => onQuitar(d)}>
+        Quitar
+      </button>
+    ) : null;
   const textoDesc = (d: DescuentoRow) =>
     `Descuento ${d.modo === "porcentaje" ? `${d.valor} %` : ""} · ${etiquetaMotivo(d.motivo)}${d.motivoDetalle ? ` (${d.motivoDetalle})` : ""}`;
   const dServicio = cuenta.descuentos.find((d) => d.aplicaA === "servicio");

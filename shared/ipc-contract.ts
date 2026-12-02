@@ -11,6 +11,7 @@ import type {
   CitaInput,
   CitasFiltro,
   CierreCitaInput,
+  CancelarServicioInput,
   AbonoInput,
   AnticipoInput,
   CancelarPagoInput,
@@ -69,6 +70,7 @@ import type {
   VentaMostradorRow,
   ProductoFrecuente,
   EstadoActualizacion,
+  PagoCorteRow,
 } from "./types";
 
 export interface IpcApi {
@@ -117,6 +119,7 @@ export interface IpcApi {
     actualizar(id: string, input: ProductoInput): Promise<Producto>;
     eliminar(id: string): Promise<void>;
     setActivo(id: string, activo: boolean): Promise<Producto>;
+    setVentaMostrador(id: string, seVende: boolean): Promise<Producto>;
   };
   inventario: {
     resumen(): Promise<ProductoConStock[]>;
@@ -165,6 +168,8 @@ export interface IpcApi {
     abrirCierre(citaId: string): Promise<ServicioRealizado>;
     cerrarCita(input: CierreCitaInput): Promise<ServicioRealizado>;
     obtenerDetalle(servicioRealizadoId: string): Promise<DetalleServicioRealizado | null>;
+    /** CIT-C1: cancela un servicio cerrado con sus pagos (PIN y motivo). */
+    cancelar(input: CancelarServicioInput): Promise<{ fotosNoBorradas: number }>;
     /** Notas del tratamiento, también con la cita cerrada. No se versionan (ficha, condición 9). */
     actualizarObservaciones(servicioRealizadoId: string, observaciones: string): Promise<void>;
   };
@@ -239,6 +244,8 @@ export interface IpcApi {
     registrar(): Promise<CorteRow>;
     historial(): Promise<CorteRow[]>;
     resumenDesde(fechaIso: string): Promise<CorteResumenPeriodo>;
+    detallePendiente(): Promise<PagoCorteRow[]>;
+    detalle(corteId: string): Promise<PagoCorteRow[]>;
   };
   dashboard: {
     resumen(): Promise<ResumenDashboard>;
@@ -311,6 +318,7 @@ export type IpcChannel =
   | "productos:actualizar"
   | "productos:eliminar"
   | "productos:setActivo"
+  | "productos:setVentaMostrador"
   | "inventario:resumen"
   | "inventario:lotesPorProducto"
   | "inventario:proximosACaducar"
@@ -349,6 +357,7 @@ export type IpcChannel =
   | "serviciosRealizados:abrirCierre"
   | "serviciosRealizados:cerrarCita"
   | "serviciosRealizados:obtenerDetalle"
+  | "serviciosRealizados:cancelar"
   | "cobros:registrarAbono"
   | "cobros:registrarAnticipo"
   | "cobros:cancelarPago"
@@ -373,6 +382,8 @@ export type IpcChannel =
   | "corte:registrar"
   | "corte:historial"
   | "corte:resumenDesde"
+  | "corte:detallePendiente"
+  | "corte:detalle"
   | "dashboard:resumen"
   | "bitacora:listar"
   | "respaldos:crear"

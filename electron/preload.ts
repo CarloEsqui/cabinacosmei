@@ -48,6 +48,7 @@ const api: IpcApi = {
     actualizar: (id, input) => ipcRenderer.invoke("productos:actualizar", id, input),
     eliminar: (id) => ipcRenderer.invoke("productos:eliminar", id),
     setActivo: (id, activo) => ipcRenderer.invoke("productos:setActivo", id, activo),
+    setVentaMostrador: (id, seVende) => ipcRenderer.invoke("productos:setVentaMostrador", id, seVende),
   },
   inventario: {
     resumen: () => ipcRenderer.invoke("inventario:resumen"),
@@ -99,6 +100,7 @@ const api: IpcApi = {
     cerrarCita: (input) => ipcRenderer.invoke("serviciosRealizados:cerrarCita", input),
     obtenerDetalle: (servicioRealizadoId) =>
       ipcRenderer.invoke("serviciosRealizados:obtenerDetalle", servicioRealizadoId),
+    cancelar: (input) => ipcRenderer.invoke("serviciosRealizados:cancelar", input),
     actualizarObservaciones: (servicioRealizadoId, observaciones) =>
       ipcRenderer.invoke("serviciosRealizados:actualizarObservaciones", servicioRealizadoId, observaciones),
   },
@@ -149,6 +151,8 @@ const api: IpcApi = {
     registrar: () => ipcRenderer.invoke("corte:registrar"),
     historial: () => ipcRenderer.invoke("corte:historial"),
     resumenDesde: (fechaIso) => ipcRenderer.invoke("corte:resumenDesde", fechaIso),
+    detallePendiente: () => ipcRenderer.invoke("corte:detallePendiente"),
+    detalle: (corteId) => ipcRenderer.invoke("corte:detalle", corteId),
   },
   dashboard: {
     resumen: () => ipcRenderer.invoke("dashboard:resumen"),

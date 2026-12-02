@@ -28,11 +28,15 @@ function mapear(
     descuentoServicio: number | null;
     descuentoProductos: number | null;
     estatusPagoServicio: string | null;
+    estatusServicio: string | null;
   },
   pagosPorServicio: Map<string, number>,
 ): CitaRow {
   let saldoPendiente = 0;
-  if (fila.servicioRealizadoId && fila.estatusPagoServicio) {
+  // CIT-C1: el join trae el servicio cerrado O cancelado; solo el cerrado es "servicioRealizadoId"
+  // (su significado no cambia para la UI) y el cancelado no debe nada.
+  const cancelado = fila.estatusServicio === "cancelado";
+  if (fila.servicioRealizadoId && fila.estatusPagoServicio && fila.estatusServicio) {
     saldoPendiente = saldoServicio(
       {
         precio: fila.precio,
@@ -40,6 +44,7 @@ function mapear(
         descuentoServicio: fila.descuentoServicio ?? 0,
         descuentoProductos: fila.descuentoProductos ?? 0,
         estatusPago: fila.estatusPagoServicio,
+        estatus: fila.estatusServicio,
       },
       pagosPorServicio.get(fila.servicioRealizadoId) ?? 0,
     );
@@ -56,7 +61,8 @@ function mapear(
     estado: fila.cita.estado,
     esMantenimiento: fila.cita.esMantenimiento,
     notas: fila.cita.notas,
-    servicioRealizadoId: fila.servicioRealizadoId,
+    servicioRealizadoId: cancelado ? null : fila.servicioRealizadoId,
+    servicioCanceladoId: cancelado ? fila.servicioRealizadoId : null,
     saldoPendiente,
   };
 }
@@ -68,6 +74,7 @@ export async function listarCitas(filtro: CitasFiltro): Promise<CitaRow[]> {
   if (filtro.fechaHasta) condiciones.push(lte(citas.fecha, filtro.fechaHasta));
   if (filtro.estados && filtro.estados.length > 0) condiciones.push(inArray(citas.estado, filtro.estados));
   if (filtro.clienteId) condiciones.push(eq(citas.clienteId, filtro.clienteId));
+  if (filtro.citaId) condiciones.push(eq(citas.id, filtro.citaId));
 
   const filas = db
     .select({
@@ -80,15 +87,17 @@ export async function listarCitas(filtro: CitasFiltro): Promise<CitaRow[]> {
       descuentoServicio: serviciosRealizados.descuentoServicio,
       descuentoProductos: serviciosRealizados.descuentoProductos,
       estatusPagoServicio: serviciosRealizados.estatusPago,
+      estatusServicio: serviciosRealizados.estatus,
     })
     .from(citas)
     .innerJoin(clientes, eq(citas.clienteId, clientes.id))
     .leftJoin(serviciosCatalogo, eq(citas.servicioCatalogoId, serviciosCatalogo.id))
     // Solo el servicio CERRADO cuenta: el borrador "abierto" que crea abrir el modal de cierre no
     // es un cierre, y antes pintaba "Pago pendiente" en citas que nadie había cerrado (CIT-A1).
+    // CIT-C1: también el cancelado, para que la cita sepa que su servicio se canceló.
     .leftJoin(
       serviciosRealizados,
-      and(eq(serviciosRealizados.citaId, citas.id), eq(serviciosRealizados.estatus, "cerrado")),
+      and(eq(serviciosRealizados.citaId, citas.id), inArray(serviciosRealizados.estatus, ["cerrado", "cancelado"])),
     )
     .where(condiciones.length ? and(...condiciones) : undefined)
     .orderBy(desc(citas.fecha), desc(citas.hora))
@@ -248,8 +257,12 @@ export async function reactivarCita(id: string, usuarioId?: string) {
   if (actual.estado !== "cancelada" && actual.estado !== "no_asistio") {
     throw new Error("Solo se puede reactivar una cita cancelada o marcada como no asistida.");
   }
-  if (servicioDeCita(id)?.estatus === "cerrado") {
+  const servicioActual = servicioDeCita(id);
+  if (servicioActual?.estatus === "cerrado") {
     throw new Error("Esta cita ya tiene un servicio cerrado; no se puede reactivar.");
+  }
+  if (servicioActual?.estatus === "cancelado") {
+    throw new Error("El servicio de esta cita se canceló; agenda una cita nueva.");
   }
   db.update(citas).set({ estado: "programada", updatedAt: new Date() }).where(eq(citas.id, id)).run();
   registrarAccion(db, {
@@ -288,6 +301,10 @@ export async function eliminarCita(id: string, usuarioId?: string): Promise<void
     if (borrador) {
       if (borrador.estatus === "cerrado") {
         throw new Error("Esta cita ya se cerró con su servicio y pago; no se puede eliminar.");
+      }
+      // CIT-C1 (BR-001): un servicio cancelado es un documento; nunca se borra.
+      if (borrador.estatus === "cancelado") {
+        throw new Error("El servicio de esta cita se canceló y queda como registro; no se puede eliminar.");
       }
       const conPago = citaTienePagos(tx, id, borrador.id);
       const conSalida = tx
@@ -402,6 +419,10 @@ export async function listarMantenimientosNoProgramados(): Promise<Mantenimiento
  */
 export async function descartarMantenimiento(servicioRealizadoId: string, usuarioId?: string): Promise<void> {
   const db = getDb();
+  // Gate de CIT-C1, condición 5a: un servicio cancelado queda congelado (FR-004).
+  const s = db.select({ estatus: serviciosRealizados.estatus }).from(serviciosRealizados).where(eq(serviciosRealizados.id, servicioRealizadoId)).get();
+  if (!s) throw new Error("El servicio no existe.");
+  if (s.estatus === "cancelado") throw new Error("Este servicio se canceló; no tiene mantenimiento que descartar.");
   db.update(serviciosRealizados)
     .set({ proximaCitaSugerida: null, updatedAt: new Date() })
     .where(eq(serviciosRealizados.id, servicioRealizadoId))

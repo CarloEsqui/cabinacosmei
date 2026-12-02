@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, FileText, Minus, PackageSearch, Plus, Search, ShoppingBag, Trash2, Upload, X } from "lucide-react";
+import { CheckCircle2, FileText, ListChecks, Minus, PackageSearch, Plus, Search, ShoppingBag, Trash2, Upload, X } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -33,6 +33,7 @@ import {
 import { requiereEvidencia } from "@shared/schemas";
 import { invalidarVentas } from "@/components/ventas/invalidar";
 import { VentaDetalleModal } from "@/components/ventas/VentaDetalleModal";
+import { ProductosALaVentaModal } from "@/components/ventas/ProductosALaVentaModal";
 import type { ProductoConStock } from "@shared/types";
 
 export interface LineaCarrito {
@@ -517,9 +518,9 @@ type Orden = "frecuentes" | "nombre";
 
 /**
  * Catálogo como lista de renglones a todo lo ancho (no rejilla): con pocos productos la lista se ve
- * completa y con muchos se recorre con búsqueda, filtro por tipo y teclado (↑ ↓ Enter). Muestra los
- * productos con precio de venta; los insumos sin precio quedan ocultos salvo que se pidan o se
- * busquen.
+ * completa y con muchos se recorre con búsqueda, filtro por tipo y teclado (↑ ↓ Enter). Muestra solo
+ * los productos marcados "Se vende en mostrador" (0009); los de uso en cabina no aparecen ni al
+ * buscar. "Elegir productos a la venta" abre la lista para marcarlos.
  */
 function Catalogo({
   productos,
@@ -537,17 +538,17 @@ function Catalogo({
   const [busqueda, setBusqueda] = useState("");
   const [tipo, setTipo] = useState<string | null>(null);
   const [orden, setOrden] = useState<Orden>("frecuentes");
-  const [conInsumos, setConInsumos] = useState(false);
+  const [eligiendo, setEligiendo] = useState(false);
   const [resaltado, setResaltado] = useState(0);
   const listaRef = useRef<HTMLUListElement>(null);
 
   const rango = useMemo(() => new Map(frecuentes.map((f, i) => [f.productoId, i])), [frecuentes]);
   const activos = productos.filter((p) => p.activo);
-  const aLaVenta = activos.filter((p) => (p.precioVenta ?? 0) > 0);
-  const insumos = activos.length - aLaVenta.length;
+  const aLaVenta = activos.filter((p) => p.seVendeMostrador);
+  const deCabina = activos.length - aLaVenta.length;
   const termino = normalizar(busqueda.trim());
 
-  const base = termino || conInsumos ? activos : aLaVenta;
+  const base = aLaVenta;
   const tipos = [...new Set(base.map((p) => p.tipoProductoNombre).filter((t): t is string => !!t))].sort((a, b) => a.localeCompare(b, "es"));
   const filtrados = base
     .filter((p) => !termino || normalizar(`${p.nombre} ${p.sku ?? ""} ${p.linea ?? ""}`).includes(termino))
@@ -589,6 +590,7 @@ function Catalogo({
   }
 
   return (
+    <>
     <Card className="relative isolate flex min-h-0 flex-col overflow-hidden p-0">
       {/* Barra: búsqueda + orden */}
       <div className="flex flex-wrap items-center gap-3 border-b border-beige-200 px-5 py-4">
@@ -669,13 +671,18 @@ function Catalogo({
               <PackageSearch size={22} />
             </span>
             <p className="text-sm font-medium text-ink-900">
-              {termino || tipo ? "Ningún producto coincide" : "Todavía no hay productos con precio de venta"}
+              {termino || tipo ? "Ningún producto a la venta coincide" : "Todavía no hay productos a la venta"}
             </p>
             <p className="max-w-sm text-xs text-ink-500">
               {termino || tipo
-                ? "Prueba con otra palabra o quita el filtro de tipo."
-                : "Ponle precio de venta a un producto en Inventario y aparecerá aquí."}
+                ? "Prueba con otra palabra o quita el filtro de tipo. Los productos de uso en cabina no aparecen aquí."
+                : "Elige cuáles de tus productos vendes; los demás se quedan como de uso en cabina."}
             </p>
+            {!termino && !tipo && (
+              <Button size="sm" className="mt-2" onClick={() => setEligiendo(true)}>
+                <ListChecks size={16} /> Elegir productos a la venta
+              </Button>
+            )}
           </div>
         ) : (
           <ul ref={listaRef} role="listbox" aria-label="Productos" className="aparecer-suave">
@@ -696,20 +703,22 @@ function Catalogo({
         )}
       </div>
 
-      {/* Pie: conteo e insumos */}
+      {/* Pie: conteo y acceso a elegir qué se vende */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-beige-200 bg-beige-50 px-5 py-2.5 text-xs text-ink-500">
         <span>
           {filtrados.length > MAX_FILAS
             ? `Mostrando ${MAX_FILAS} de ${filtrados.length}: escribe para encontrar el resto`
-            : `${filtrados.length} ${filtrados.length === 1 ? "producto" : "productos"}${termino || tipo ? " encontrados" : conInsumos ? "" : " a la venta"}`}
+            : `${filtrados.length} ${filtrados.length === 1 ? "producto" : "productos"}${termino || tipo ? " encontrados" : " a la venta"}`}
         </span>
-        {insumos > 0 && !termino && (
-          <button type="button" className="underline transition-colors hover:text-ink-900" onClick={() => setConInsumos(!conInsumos)}>
-            {conInsumos ? "Ocultar insumos sin precio" : `Mostrar ${insumos} ${insumos === 1 ? "insumo" : "insumos"} sin precio de venta`}
-          </button>
-        )}
+        <button type="button" className="underline transition-colors hover:text-ink-900" onClick={() => setEligiendo(true)}>
+          Elegir productos a la venta
+          {deCabina > 0 && ` (${deCabina} de uso en cabina)`}
+        </button>
       </div>
     </Card>
+    {/* Fuera de la tarjeta (isolate crea su propio apilamiento; Modal no usa portal). */}
+    <ProductosALaVentaModal open={eligiendo} onClose={() => setEligiendo(false)} productos={productos} />
+    </>
   );
 }
 
