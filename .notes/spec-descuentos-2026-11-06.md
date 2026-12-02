@@ -346,3 +346,13 @@ Según la [auditoría](auditoria-descuentos-2026-11-06.md):
 - **BR-007, efecto en meses pasados (Decisión A de la auditoría).** Corregir una cita vieja baja las
   ventas del mes de esa cita; el corte no se mueve. Se le explicó a Carlos el 2026-11-06 y él
   confirma por escrito en el PR.
+
+## Addendum 2026-12-01 — CIT-C1 resuelve DES-M1 (cancelar servicio cerrado)
+Gate: [gate-001-cancelar-servicio-cerrado-2026-12-01.md](gate-001-cancelar-servicio-cerrado-2026-12-01.md) (PASS WITH CONDITIONS, condición 8). Spec: [spec-cancelar-servicio-cerrado-2026-12-01.md](spec-cancelar-servicio-cerrado-2026-12-01.md) §21.6.
+- **Lo que hace al cancelar un servicio cerrado con descuento:** el descuento **se conserva `aplicado`** y las cachés (`descuento_servicio`, `descuento_productos`, `total_productos`) **quedan congeladas**, igual que en una venta cancelada (VEN-M1). No se toma la rama "cancelar los descuentos" de DES-M1.
+- **Por qué:** si se cancelaran los descuentos, el ticket cancelado mostraría su total bruto en vez del que de verdad se cobró. El invariante de DES-M1 se cumple porque todo lector de descuentos y de ventas filtra `estatus = 'cerrado'`; el servicio cancelado queda fuera de todos.
+- **Guardas:**
+  - `recalcularCacheDescuentosEnTx` sale sin escribir si el servicio está `cancelado`;
+  - `recalcularEstatusEnTx` devuelve el estatus congelado;
+  - `aplicarDescuento` y `quitarDescuento` ya rechazan un servicio que no está `cerrado`.
+- **Invariante de verificación (Gate, condición 7c):** caché = Σ descuentos `aplicado` también en los cancelados. Da 0 en el arnés.

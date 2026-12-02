@@ -1,0 +1,91 @@
+-- =============================================================================
+-- 0009_productos_se_venden.sql — Bellora Dashboard — Solo se venden los productos marcados para
+-- venta; los de uso en cabina dejan de ofrecerse a precio profesional
+-- =============================================================================
+-- CONTEXTO Y EVIDENCIA
+-- Reporte de la cosmetóloga, 2026-12-01: en Ventas le aparecen sus productos de uso en cabina con
+-- su precio profesional (más barato que el de mostrador). Hoy el punto de venta ofrece todo producto
+-- activo con precio > 0 (v0.2.1: src/components/ventas/PuntoDeVenta.tsx:546,
+-- `activos.filter((p) => (p.precioVenta ?? 0) > 0)`), y "Productos vendidos" del cierre de cita
+-- ofrece todo producto activo. Ningún dato distingue un producto de venta de uno de cabina.
+-- Decisión del dueño (2026-12-01): una casilla por producto, "Se vende en mostrador"; al actualizar
+-- arrancan TODOS sin marcar y la cosmetóloga marca los de venta.
+--
+--   Caso real: un sérum que se usa en cabina tiene precio de $250 (lo que cuesta a la cabina); en
+--   Ventas aparece junto a los de mostrador y se vende en $250 en vez de su precio de venta → la
+--   diferencia la pierde la cabina. Con 0009, ese sérum no aparece en Ventas hasta que se marque.
+--
+-- Precedente: `productos.activo` (boolean NOT NULL con default) ya decide qué se ofrece; esta
+-- columna es la misma forma para una segunda condición.
+--
+-- -----------------------------------------------------------------------------
+-- QUÉ CAMBIA
+-- -----------------------------------------------------------------------------
+--   A) productos.se_vende_mostrador: integer (boolean) NOT NULL DEFAULT false. Una sola sentencia
+--      ADD; la tabla NO se recrea (productos es padre de lotes, salidas, entradas, recetas…).
+--   B) Quién la lee y la escribe (en el mismo PR):
+--        * electron/db/schema.ts:122 — la columna.
+--        * electron/services/productos.ts:68, :100, :148 — crear (default false), actualizar (solo
+--          si viene en el input: un llamador parcial nunca desmarca) y marcar/desmarcar uno.
+--        * electron/services/ventasMostrador.ts:98 — registrarVenta rechaza un producto no marcado.
+--        * electron/services/serviciosRealizados.ts:221 — cerrarCita rechaza VENDER uno no marcado;
+--          CONSUMIRLO en el servicio sigue permitido.
+--        * src/components/ventas/PuntoDeVenta.tsx:547, src/pages/agenda/CierreCitaModal.tsx:316,
+--          src/pages/Ventas.tsx:83 — la interfaz solo ofrece los marcados.
+--
+-- No se toca: precios, stock, ventas ni cierres ya registrados. Una venta pasada de un producto que
+-- hoy queda sin marcar sigue intacta; solo deja de ofrecerse para ventas nuevas.
+--
+-- -----------------------------------------------------------------------------
+-- DECISIONES DELIBERADAS (para que nadie las "arregle" por accidente)
+-- -----------------------------------------------------------------------------
+--   1) DEFAULT false para las filas existentes (decisión del dueño). Tras actualizar, Ventas sale
+--      vacía con el botón "Elegir productos a la venta" (ProductosALaVentaModal). NO se infiere la
+--      marca a partir del precio: el precio es justo el dato que hoy no distingue venta de cabina.
+--   2) La regla vive en el servidor además de la interfaz (registrarVenta y cerrarCita), con el
+--      mismo patrón que `activo`.
+--   3) Una migración, un cambio: la cancelación de servicios cerrados (CIT-C1) lleva su propia
+--      0010 (Gate .notes/gate-001-cancelar-servicio-cerrado-2026-12-01.md, condición 2).
+--   4) Exento de Gate 001: una columna aditiva con default, sin reescritura de datos, sin FKs, sin
+--      cambio de dueño de datos; reversible ignorando la columna.
+--
+-- -----------------------------------------------------------------------------
+-- ADVERTENCIA — LO QUE ESTA MIGRACIÓN NO PUEDE ARREGLAR
+-- -----------------------------------------------------------------------------
+-- Caminos de venta: solo dos, y los dos consultan la marca (registrarVenta y cerrarCita). La
+-- Salida tipo "Venta" de Inventario ya está bloqueada desde la 0008 (electron/services/
+-- inventario.ts:620-622). Repetir una venta (src/pages/Ventas.tsx:83) omite en silencio las líneas
+-- de productos que dejaron de estar a la venta (AJC-B6, aceptado).
+-- Ya existe tipos_producto.se_vende ("Se vende" en Categorías) y esta regla NO lo consulta: la
+-- marca es por producto, decisión del dueño (AJC-B5, aceptado).
+--
+-- -----------------------------------------------------------------------------
+-- ORDEN DE APLICACIÓN
+-- -----------------------------------------------------------------------------
+-- 0008 → 0009 → 0010 (CIT-C1). Ninguna depende de la otra en datos; el orden es solo de numeración.
+-- TRANSACCIÓN: el migrador de drizzle (electron/db/index.ts, migrate()) aplica todas las pendientes
+-- en un solo BEGIN; antes, electron/db/index.ts copia la BD a cabina_antes_de_migrar_<fecha>.sqlite3.
+-- Convenciones: idénticas a 0004–0008 (español, booleanos como integer con default, nunca borrar).
+-- Auditoría: .notes/auditoria-ajustes-cabina-2026-12-01.md (AJC-*); evidencia:
+-- .notes/evidencia-ajustes-cabina-2026-12-01.md.
+-- =============================================================================
+
+ALTER TABLE `productos` ADD `se_vende_mostrador` integer DEFAULT false NOT NULL;
+
+-- =============================================================================
+-- VERIFICACIÓN MANUAL (después de aplicar; sobre una COPIA, nunca sobre la BD real)
+-- =============================================================================
+-- 1) Estructura
+--    SELECT "notnull", dflt_value FROM pragma_table_info('productos') WHERE name = 'se_vende_mostrador';
+--    -- Esperado: 1 | false
+--
+-- 2) No retroactiva sobre precios ni stock; todo arranca sin marcar
+--    SELECT COUNT(*) FROM productos WHERE se_vende_mostrador = 1;
+--    -- Esperado: 0
+--    PRAGMA integrity_check;  -- Esperado: ok
+--    PRAGMA foreign_key_check;  -- Esperado: 0 filas
+--
+-- 3) Prueba funcional: los servicios reales sobre una BD de prueba
+--    (.notes/evidencia-ajustes-cabina-2026-12-01.md). La BD de prueba se descarta al terminar.
+-- =============================================================================
+-- fin 0009_productos_se_venden.sql

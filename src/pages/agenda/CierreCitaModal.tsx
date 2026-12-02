@@ -21,6 +21,8 @@ import {
 import type { Producto } from "@shared/types";
 import { requiereEvidencia } from "@shared/schemas";
 import { AlertaError } from "@/components/ui/alerta-error";
+import { AvisoCitaDuplicada } from "@/components/AvisoDuplicado";
+import { otrasCitasCerradasDelDia } from "@shared/duplicados";
 import {
   DESCUENTO_VACIO,
   DescuentoCampo,
@@ -31,6 +33,7 @@ import {
 } from "@/components/cobros/DescuentoCampo";
 import type { DescuentoCaptura } from "@shared/schemas";
 import { mensajeDeError } from "@/lib/errores";
+import { ProductosALaVentaModal } from "@/components/ventas/ProductosALaVentaModal";
 
 interface FilaProducto {
   productoId: string;
@@ -116,11 +119,27 @@ export function CierreCitaModal({ citaId, onClose, onAgendarMantenimiento }: Cie
     setConsumidos(receta.map((r) => ({ productoId: r.productoId, cantidad: r.cantidadSugerida })));
   }, [receta, servicioCatalogoId, recetaCargadaDe]);
   const [vendidos, setVendidos] = useState<FilaProducto[]>([]);
+  const [eligiendoVenta, setEligiendoVenta] = useState(false);
   const [lineas, setLineas] = useState<LineaPagoCaptura[]>(LINEA_INICIAL);
   const [observaciones, setObservaciones] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [descServicio, setDescServicio] = useState<DescuentoBorrador>(DESCUENTO_VACIO);
   const [descProductos, setDescProductos] = useState<DescuentoBorrador>(DESCUENTO_VACIO);
+
+  // 2026-12-01: ¿la clienta ya tiene OTRA cita cerrada ese mismo día? Así se cobró dos veces el
+  // caso real. Se avisa y se pide confirmar con una casilla; no se bloquea.
+  const {
+    data: citasDelDia = [],
+    isSuccess: diaRevisado,
+    isError: errorDia,
+  } = useQuery({
+    queryKey: ["citas", "delDia", servicio?.clienteId, servicio?.fecha],
+    queryFn: () =>
+      window.api.citas.listar({ clienteId: servicio!.clienteId, fechaDesde: servicio!.fecha, fechaHasta: servicio!.fecha }),
+    enabled: !!servicio,
+  });
+  const otrasCerradas = otrasCitasCerradasDelDia(citasDelDia, citaId);
+  const [aceptaOtraCerrada, setAceptaOtraCerrada] = useState(false);
 
   // Si cambió el servicio y no se escribió un precio a mano, se usa el sugerido del nuevo (FR-007).
   const precioEfectivo =
@@ -226,7 +245,14 @@ export function CierreCitaModal({ citaId, onClose, onAgendarMantenimiento }: Cie
     );
   }
 
-  const listoParaCerrar = recetaLista && !cobro.error && !errorDescuentos && porCobrar >= -0.005;
+  const listoParaCerrar =
+    recetaLista &&
+    !cobro.error &&
+    !errorDescuentos &&
+    porCobrar >= -0.005 &&
+    // DDP-B1: no se cierra mientras se revisa si hay otra cita cerrada ese día (si la revisión falla, se avisa abajo).
+    (diaRevisado || errorDia) &&
+    (otrasCerradas.length === 0 || aceptaOtraCerrada);
 
   // Addendum 2026-11-05: el comprobante es evidencia opcional. Efectivo no pide nada; si algún
   // pago es con otro método y no hay comprobante, se confirma una vez antes de cerrar.
@@ -254,6 +280,7 @@ export function CierreCitaModal({ citaId, onClose, onAgendarMantenimiento }: Cie
         : null;
 
   return (
+    <>
     <Modal open onClose={onClose} title={`Cerrar cita · ${servicio.clienteNombre}`}>
       <div className="flex flex-col gap-5">
         <div className="rounded-xl bg-beige-100 p-3 text-sm">
@@ -312,12 +339,23 @@ export function CierreCitaModal({ citaId, onClose, onAgendarMantenimiento }: Cie
         <ListaProductos
           titulo="Productos vendidos (venta adicional)"
           filas={vendidos}
-          productos={productos}
+          // 0009: solo se venden los marcados "Se vende en mostrador"; los de uso en cabina van arriba.
+          productos={productos.filter((p) => p.seVendeMostrador)}
           conPrecio
           onAgregar={() => agregarFila(vendidos, setVendidos)}
           onActualizar={(i, c) => actualizarFila(vendidos, setVendidos, i, c)}
           onQuitar={(i) => quitarFila(vendidos, setVendidos, i)}
         />
+        {/* AJC-M3: marcar qué se vende sin salir del cierre (acciones donde se trabaja). */}
+        <button
+          type="button"
+          className="-mt-2 self-start text-xs text-ink-500 underline transition-colors hover:text-ink-900"
+          onClick={() => setEligiendoVenta(true)}
+        >
+          {productos.some((p) => p.activo && p.seVendeMostrador)
+            ? "Elegir productos a la venta"
+            : "Aún no hay productos a la venta: elegir cuáles se venden"}
+        </button>
 
         {totalProductos > 0 && (
           <DescuentoCampo
@@ -415,6 +453,18 @@ export function CierreCitaModal({ citaId, onClose, onAgendarMantenimiento }: Cie
           )}
         </div>
 
+        <AvisoCitaDuplicada
+          titulo="Esta clienta ya tiene otra cita cerrada este día"
+          citas={otrasCerradas}
+          confirmado={aceptaOtraCerrada}
+          onConfirmar={setAceptaOtraCerrada}
+          textoCasilla="Es otro servicio, no la misma cita (si es la misma, no la cierres: cancélala)"
+        />
+
+        {errorDia && (
+          <p className="text-xs text-ink-500">No se pudo revisar si la clienta ya tiene otra cita cerrada este día.</p>
+        )}
+
         {error && <AlertaError mensaje={error} />}
         {!error && motivoBloqueo && <p className="text-xs text-ink-500">{motivoBloqueo}</p>}
 
@@ -423,6 +473,9 @@ export function CierreCitaModal({ citaId, onClose, onAgendarMantenimiento }: Cie
         </Button>
       </div>
     </Modal>
+    {/* Fuera del modal del cierre (Modal no usa portal): se apila encima. */}
+    <ProductosALaVentaModal open={eligiendoVenta} onClose={() => setEligiendoVenta(false)} productos={productos} />
+    </>
   );
 }
 

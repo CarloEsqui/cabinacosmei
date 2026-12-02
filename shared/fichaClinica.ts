@@ -3,8 +3,11 @@
  * Transcrito del formato en papel. Es la ÚNICA definición de preguntas y opciones: de aquí salen el
  * esquema zod (shared/schemas.ts), la normalización del main y la UI (Gate, condición 6).
  *
- * Si el formato en papel cambia, se sube VERSION_FORMULARIO y las versiones viejas se siguen
- * leyendo con `safeParse` (nunca lanzan).
+ * Cuándo se sube VERSION_FORMULARIO: al QUITAR, renombrar o cambiar el sentido de una clave (las
+ * respuestas guardadas dejarían de significar lo mismo). AGREGAR una pregunta no la sube: las fichas
+ * guardadas no traen la clave y se leen como "sin responder" (2026-12-01, autoinmune y
+ * procedimientos estéticos). Subirla hace que leerVersion trate las versiones viejas como
+ * "formato anterior". Todo se lee con `safeParse` (nunca lanza).
  */
 
 export const VERSION_FORMULARIO = 1;
@@ -25,12 +28,18 @@ export const ANTECEDENTES_CLINICOS: PreguntaSiNo[] = [
   { clave: "respiratorias", etiqueta: "Enfermedades respiratorias", especifique: "Especifique" },
   { clave: "cardiacas", etiqueta: "Enfermedades cardiacas", especifique: "Especifique" },
   { clave: "digestivas", etiqueta: "Enfermedades digestivas", especifique: "Especifique" },
+  { clave: "autoinmune", etiqueta: "Enfermedad autoinmune", especifique: "Especifique" },
   { clave: "edemas", etiqueta: "Edemas", especifique: "Especifique" },
   { clave: "caidaCabello", etiqueta: "Caída de cabello" },
   { clave: "marcapasos", etiqueta: "Porta marcapasos" },
   { clave: "cirugiaFacial", etiqueta: "Cirugía facial", especifique: "Especifique" },
   { clave: "fracturaFacial", etiqueta: "Fractura facial", especifique: "Especifique" },
   { clave: "implanteEstetico", etiqueta: "Implante estético", especifique: "Especifique" },
+  {
+    clave: "procedimientosEsteticos",
+    etiqueta: "Procedimientos estéticos (Botox, ácido hialurónico…)",
+    especifique: "¿Cuáles y cuándo?",
+  },
   { clave: "implanteDental", etiqueta: "Implante dental" },
   { clave: "convulsiones", etiqueta: "Sufre convulsiones" },
   { clave: "presion", etiqueta: "Problemas de presión", especifique: "Especifique" },
@@ -64,6 +73,11 @@ export const PREGUNTAS_PRECAUCION = [
   "azucar",
   "medicamentos",
   "implanteEstetico",
+  // Agregadas el 2026-12-01 a pedido de la cosmetóloga. Sin subir VERSION_FORMULARIO: las fichas
+  // anteriores no traen estas claves y se leen como "sin responder" (leerVersion solo rechaza
+  // claves desconocidas; subir la versión dejaría ilegibles todas las fichas guardadas).
+  "autoinmune",
+  "procedimientosEsteticos",
 ] as const;
 
 export interface Opcion {

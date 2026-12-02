@@ -530,3 +530,17 @@ Según la [auditoría](auditoria-ficha-clinica-2026-11-06.md):
     rota los pixeles. El camino de respaldo de la miniatura usa la misma función, lo que cierra el
     riesgo de FIC-B4 en ese camino.
 
+## Addendum 2026-12-01 — dos antecedentes nuevos (pedido de la cosmetóloga)
+- **Preguntas nuevas** en `ANTECEDENTES_CLINICOS` (`shared/fichaClinica.ts`):
+  - "Enfermedad autoinmune", con "Especifique";
+  - "Procedimientos estéticos (Botox, ácido hialurónico…)", con "¿Cuáles y cuándo?".
+- **Precaución:** las dos encienden el aviso, por decisión del dueño del 2026-12-01.
+- **`VERSION_FORMULARIO` sigue en 1, a propósito:**
+  - `leerVersion` (`fichasClinicas.ts:74-86`) solo rechaza claves *desconocidas*;
+  - una ficha guardada antes no trae las claves nuevas y se lee como "sin responder";
+  - subir la versión haría ilegibles todas las fichas guardadas, porque `leerVersion` devuelve `null` si la versión no es la actual.
+- **Guardar sin cambios no crea versiones nuevas:** el estado anterior y el nuevo pasan los dos por `normalizarFicha` antes de compararse.
+- **Probado en el arnés:**
+  - una ficha vieja normaliza las claves nuevas a `null`;
+  - las dos encienden Precaución;
+  - la ficha y las versiones guardadas siguen leyéndose.

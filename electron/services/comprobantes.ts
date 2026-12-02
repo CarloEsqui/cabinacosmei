@@ -29,6 +29,9 @@ const EXT_IMAGEN = new Set([".jpg", ".jpeg", ".png", ".webp"]);
 
 export async function subirComprobanteServicio(servicioId: string, rutaOrigen: string, usuarioId?: string) {
   validarExtensionComprobante(rutaOrigen);
+  // CIT-C1 (FR-008): un servicio cancelado ya no recibe comprobantes (la UI tampoco lo ofrece).
+  const s = getDb().select({ estatus: serviciosRealizados.estatus }).from(serviciosRealizados).where(eq(serviciosRealizados.id, servicioId)).get();
+  if (s?.estatus === "cancelado") throw new Error("Este servicio se canceló; ya no admite comprobantes.");
   const carpeta = await asegurarCarpetaServicio(servicioId);
   return guardarArchivoDesdeRuta({
     entidadTipo: "servicio_realizado",

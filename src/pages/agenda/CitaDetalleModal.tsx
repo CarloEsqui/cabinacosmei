@@ -28,6 +28,8 @@ import { useConfirm } from "@/components/ui/confirm-dialog";
 import { FichaClinicaModal } from "@/components/ficha/FichaClinicaModal";
 import { FotosTratamiento } from "@/components/ficha/FotosTratamiento";
 import { NotasTratamiento } from "@/components/ficha/NotasTratamiento";
+import { CancelarServicioPanel } from "@/pages/agenda/CancelarServicioPanel";
+import { otrasCitasDelDia } from "@shared/duplicados";
 
 /**
  * Un color por estado, el mismo en todas partes (puntos del calendario, franja de la lista de
@@ -87,7 +89,10 @@ export function CitaDetalleModal({
   const estaCerrada = !!cita.servicioRealizadoId && cita.estado === "asistio";
   const yaPasoLaHora = `${cita.fecha} ${cita.hora}` <= `${fechaLocalIso()} ${horaLocal()}`;
 
-  const inactiva = cita.estado === "cancelada" || cita.estado === "no_asistio";
+  // CIT-C1: una cita cuyo servicio cerrado se canceló es un registro; no se reactiva ni se borra.
+  const servicioCanceladoId = cita.servicioCanceladoId;
+  const inactiva = (cita.estado === "cancelada" || cita.estado === "no_asistio") && !servicioCanceladoId;
+  const [cancelandoServicio, setCancelandoServicio] = useState(false);
   const { ejecutar, ocupado } = useAccionesCita();
   const [fichaAbierta, setFichaAbierta] = useState(false);
   // FIC-M2: no cerrar en silencio con notas de tratamiento escritas y sin guardar.
@@ -106,11 +111,19 @@ export function CitaDetalleModal({
     onClose();
   }
 
+  const idServicio = cita.servicioRealizadoId ?? servicioCanceladoId;
   const { data: detalle } = useQuery({
-    queryKey: ["detalleServicio", cita.servicioRealizadoId],
-    queryFn: () => window.api.serviciosRealizados.obtenerDetalle(cita.servicioRealizadoId!),
-    enabled: estaCerrada,
+    queryKey: ["detalleServicio", idServicio],
+    queryFn: () => window.api.serviciosRealizados.obtenerDetalle(idServicio!),
+    enabled: estaCerrada || !!servicioCanceladoId,
   });
+
+  // 2026-12-01: marca una posible cita duplicada (misma clienta, mismo día) para encontrarla.
+  const { data: citasDelDia = [] } = useQuery({
+    queryKey: ["citas", "delDia", cita.clienteId, cita.fecha],
+    queryFn: () => window.api.citas.listar({ clienteId: cita.clienteId, fechaDesde: cita.fecha, fechaHasta: cita.fecha }),
+  });
+  const otrasDelDia = otrasCitasDelDia([cita], null).length > 0 ? otrasCitasDelDia(citasDelDia, cita.id) : [];
 
   return (
     <>
@@ -139,6 +152,19 @@ export function CitaDetalleModal({
         {/* Ficha clínica: Precaución (FR-009) o acceso gris (FR-010), en toda cita de la clienta. */}
         <AvisoPrecaucion clienteId={cita.clienteId} onAbrirFicha={() => setFichaAbierta(true)} />
 
+        {otrasDelDia.length > 0 && (
+          <div className="flex items-start gap-2 rounded-xl bg-warning-500/10 p-3 text-xs text-ink-700">
+            <TriangleAlert size={14} className="mt-0.5 shrink-0 text-warning-500" />
+            <p>
+              Esta clienta tiene otra cita este día:{" "}
+              {otrasDelDia
+                .map((c) => `${c.hora} · ${c.servicioNombre ?? "sin servicio"}${c.servicioRealizadoId ? " (cerrada)" : ""}`)
+                .join("; ")}
+              . Si es la misma cita capturada dos veces, cancela la que sobra.
+            </p>
+          </div>
+        )}
+
         {cita.notas && (
           <div className="flex items-start gap-2 text-sm text-ink-700">
             <StickyNote size={14} className="mt-0.5 shrink-0 text-ink-400" />
@@ -154,7 +180,26 @@ export function CitaDetalleModal({
         {/* Cobro v2: total / cobrado / saldo, pagos, abonos, anticipos y cancelaciones. */}
         <PagosDeCita cita={cita} cobrarAlAbrir={cobrarAlAbrir} />
 
-        {estaCerrada && detalle && (
+        {/* CIT-C1: el servicio se canceló; su ticket queda como registro. */}
+        {servicioCanceladoId && detalle?.cancelacion && (
+          <div className="rounded-xl border border-beige-300 bg-beige-100 p-3 text-sm text-ink-700">
+            <p className="flex items-center gap-1.5 font-semibold text-ink-900">
+              <XCircle size={16} className="text-danger-500" /> Servicio cancelado
+              {detalle.cancelacion.fecha && <span className="font-normal text-ink-500">· {formatFecha(detalle.cancelacion.fecha)}</span>}
+            </p>
+            {detalle.cancelacion.motivo && <p className="mt-1">Motivo: {detalle.cancelacion.motivo}</p>}
+            <p className="mt-1 text-xs text-ink-500">
+              {detalle.cancelacion.inventarioDevuelto === null
+                ? "No tenía productos."
+                : detalle.cancelacion.inventarioDevuelto
+                  ? "Sus productos regresaron al inventario."
+                  : "Sus productos se conservaron como usados."}{" "}
+              Total del ticket: {formatMoneda(detalle.total)} (ya no cuenta como venta ni como saldo).
+            </p>
+          </div>
+        )}
+
+        {(estaCerrada || servicioCanceladoId) && detalle && (
           <div className="flex flex-col gap-3">
             {detalle.productosConsumidos.length > 0 && (
               <SeccionProductos titulo="Insumos usados" items={detalle.productosConsumidos} />
@@ -228,6 +273,28 @@ export function CitaDetalleModal({
           </div>
         )}
 
+        {/* CIT-C1: la reversa de un servicio cerrado (cita duplicada, error al capturar…). */}
+        {estaCerrada && cita.servicioRealizadoId && !cancelandoServicio && (
+          <div className="flex justify-center border-t border-beige-200 pt-3">
+            <Button
+              variant="ghost"
+              size="sm"
+              className="text-ink-400 hover:text-danger-500"
+              onClick={() => setCancelandoServicio(true)}
+            >
+              <XCircle size={14} /> Cancelar servicio…
+            </Button>
+          </div>
+        )}
+        {estaCerrada && cita.servicioRealizadoId && cancelandoServicio && (
+          <CancelarServicioPanel
+            citaId={cita.id}
+            servicioRealizadoId={cita.servicioRealizadoId}
+            onCerrar={() => setCancelandoServicio(false)}
+            onHecho={onClose}
+          />
+        )}
+
         {(puedeCerrarse || inactiva) && (
           <div className="flex justify-center gap-1 border-t border-beige-200 pt-3">
             {puedeCerrarse && (
@@ -264,7 +331,7 @@ function SeccionProductos({
   items,
 }: {
   titulo: string;
-  items: { productoNombre: string; cantidad: number; precioUnitario?: number | null }[];
+  items: { productoNombre: string; cantidad: number; precioUnitario?: number | null; devuelto?: boolean }[];
 }) {
   return (
     <div className="rounded-xl border border-beige-200 p-4">
@@ -272,7 +339,10 @@ function SeccionProductos({
       <ul className="flex flex-col gap-2 text-sm">
         {items.map((p, i) => (
           <li key={i} className="flex items-center justify-between gap-3">
-            <span className="min-w-0 truncate text-ink-900">{p.productoNombre}</span>
+            <span className="min-w-0 truncate text-ink-900">
+              {p.productoNombre}
+              {p.devuelto && <span className="ml-1.5 text-xs text-ink-500">· regresó al inventario</span>}
+            </span>
             <span className="shrink-0 rounded-lg bg-beige-100 px-2.5 py-1 font-medium tabular-nums text-ink-700">
               × {formatCantidad(p.cantidad)}
               {p.precioUnitario != null && ` · ${formatMoneda(p.precioUnitario)} c/u`}

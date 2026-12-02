@@ -41,6 +41,8 @@ export const productoInputSchema = z
     contenidoUnidad: z.string().nullable().optional(),
     // "pieza": consumir descuenta 1 pieza. "contenido": consumir se captura en ml/g y descuenta la fracción.
     modoConsumo: z.enum(["pieza", "contenido"]).default("pieza"),
+    // 0009. Opcional: al actualizar, si no viene, se conserva (un llamador parcial nunca desmarca).
+    seVendeMostrador: z.boolean().optional(),
     activo: z.boolean().default(true),
     observaciones: z.string().optional(),
   })
@@ -137,6 +139,8 @@ export const citasFiltroSchema = z.object({
   fechaHasta: z.string().optional(),
   estados: z.array(z.string()).optional(),
   clienteId: z.string().optional(),
+  /** Una sola cita: para abrir su detalle desde otra sección (p. ej. el detalle del corte). */
+  citaId: z.string().min(1).optional(),
 });
 export type CitasFiltro = z.infer<typeof citasFiltroSchema>;
 
@@ -305,6 +309,18 @@ export const cancelarVentaInputSchema = z.object({
   pin: z.string().min(1, "Escribe el PIN de acceso."),
 });
 export type CancelarVentaInput = z.infer<typeof cancelarVentaInputSchema>;
+
+/** CIT-C1: cancelar un servicio cerrado (spec .notes/spec-cancelar-servicio-cerrado-2026-12-01.md §21.7). */
+export const cancelarServicioInputSchema = z.object({
+  servicioRealizadoId: z.string().min(1),
+  motivo: z.string().trim().min(3, "Elige o escribe el motivo.").max(120),
+  /** Obligatorio si el servicio tiene productos (Decisión 2: se pregunta cada vez). */
+  devolverInventario: z.boolean().optional(),
+  /** Los pagos que la usuaria vio en la confirmación; si cambiaron, se rechaza (FR-006). */
+  pagosEsperados: z.array(z.string().min(1)),
+  pin: z.string().min(1, "Escribe el PIN de acceso."),
+});
+export type CancelarServicioInput = z.infer<typeof cancelarServicioInputSchema>;
 
 export const listarVentasInputSchema = z.object({ pagina: z.number().int().min(1).default(1) });
 

@@ -116,6 +116,10 @@ export const productos = sqliteTable("productos", {
   //  - "contenido": se captura en ml/g y se descuenta la fracción (usar 5 ml de un bote de 60 ml
   //    descuenta 5/60 de pieza). Vender SIEMPRE descuenta piezas enteras, sin importar este modo.
   modoConsumo: text("modo_consumo").notNull().default("pieza"),
+  // 0009: solo los marcados se ofrecen a la venta (punto de venta y "Productos vendidos" del cierre
+  // de cita). Los de uso en cabina quedan fuera aunque tengan precio. Arranca en false para todos:
+  // la cosmetóloga marca los de venta (decisión del dueño, 2026-12-01).
+  seVendeMostrador: integer("se_vende_mostrador", { mode: "boolean" }).notNull().default(false),
   activo: integer("activo", { mode: "boolean" }).notNull().default(true),
   observaciones: text("observaciones"),
   createdAt: createdAt(),
@@ -281,11 +285,20 @@ export const serviciosRealizados = sqliteTable("servicios_realizados", {
   // pagado | parcial | pendiente — DERIVADO por cobros.recalcularEstatusEnTx (FR-003), nunca lo
   // manda el cliente. "cancelado" es legado (el cierre viejo lo escribía): se conserva y se excluye.
   estatusPago: text("estatus_pago").notNull().default("pendiente"),
-  estatus: text("estatus").notNull().default("abierto"), // abierto | cerrado (el cierre descuenta inventario y congela el ticket)
+  // abierto | cerrado (el cierre descuenta inventario y congela el ticket) | cancelado (0010, CIT-C1:
+  // un servicio cerrado que se canceló; documento congelado, nunca se borra ni se reabre).
+  estatus: text("estatus").notNull().default("abierto"),
   observaciones: text("observaciones"),
   proximaCitaSugerida: text("proxima_cita_sugerida"),
   carpetaPath: text("carpeta_path"),
   cerradoAt: integer("cerrado_at", { mode: "timestamp" }),
+  // ---- Cancelación del servicio cerrado (0010, CIT-C1). Único escritor: serviciosRealizados.ts ----
+  canceladoAt: integer("cancelado_at", { mode: "timestamp" }),
+  motivoCancelacion: text("motivo_cancelacion"),
+  canceladoPor: text("cancelado_por").references((): AnySQLiteColumn => usuarios.id, { onDelete: "set null" }),
+  // true: los productos del ticket regresaron al stock; false: se conservaron como usados; null: no
+  // había productos (o el servicio no está cancelado).
+  inventarioDevuelto: integer("inventario_devuelto", { mode: "boolean" }),
   createdAt: createdAt(),
   updatedAt: updatedAt(),
 });

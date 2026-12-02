@@ -1,11 +1,18 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, gte, isNotNull, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, gte, isNotNull, isNull, ne, or, type SQL } from "drizzle-orm";
+import { alias } from "drizzle-orm/sqlite-core";
 import { getDb } from "../db";
-import { cortes, pagos } from "../db/schema";
+import { citas, clientes, cortes, pagos, serviciosCatalogo, serviciosRealizados, ventasMostrador } from "../db/schema";
 import { registrarAccion } from "./bitacora";
 import { ligarPagosACorteEnTx, redondearDinero } from "./cobros";
 import { fechaLocalIso } from "../../shared/fechas";
-import type { CorteResumenPendiente, CorteRow, CorteResumenPeriodo, DesgloseMetodo } from "../../shared/types";
+import type {
+  CorteResumenPendiente,
+  CorteRow,
+  CorteResumenPeriodo,
+  DesgloseMetodo,
+  PagoCorteRow,
+} from "../../shared/types";
 
 type Db = ReturnType<typeof getDb>;
 
@@ -146,4 +153,130 @@ export async function resumenDesde(fechaIso: string): Promise<CorteResumenPeriod
     total: redondearDinero(filas.reduce((acc, f) => acc + f.total, 0)),
     cantidadCortes: filas.length,
   };
+}
+
+// ---- Detalle por pago (2026-12-01): de quién es cada cobro y cada ajuste del corte. ----------------
+// Solo lectura. Mismos criterios que calcularPendiente (pendiente) y que ligarPagosACorteEnTx
+// (cortes pasados: `corte_id` para cobros, `corte_cancelacion_id` para ajustes).
+
+const servicioDeLaCita = alias(serviciosCatalogo, "servicio_de_la_cita");
+
+function horaDe(fecha: Date | number | null): string {
+  if (fecha == null) return "";
+  const d = fecha instanceof Date ? fecha : new Date(Number(fecha));
+  return d.toTimeString().slice(0, 5);
+}
+
+function filasDetalle(db: Pick<Db, "select">, donde: SQL, tipo: "cobro" | "ajuste", corteId: string | null): PagoCorteRow[] {
+  const filas = db
+    .select({
+      id: pagos.id,
+      fecha: pagos.fecha,
+      createdAt: pagos.createdAt,
+      canceladoAt: pagos.canceladoAt,
+      estatus: pagos.estatus,
+      corteCancelacionId: pagos.corteCancelacionId,
+      concepto: pagos.concepto,
+      metodoPago: pagos.metodoPago,
+      monto: pagos.monto,
+      ventaMostradorId: pagos.ventaMostradorId,
+      citaAnticipoId: pagos.citaId,
+      citaServicioId: serviciosRealizados.citaId,
+      clienteNombre: clientes.nombreCompleto,
+      clienteCodigo: clientes.codigoCliente,
+      servicioNombre: serviciosCatalogo.nombre,
+      servicioCitaNombre: servicioDeLaCita.nombre,
+      ventaFolio: ventasMostrador.folio,
+      nombreReferencia: ventasMostrador.nombreReferencia,
+    })
+    .from(pagos)
+    .leftJoin(clientes, eq(clientes.id, pagos.clienteId))
+    .leftJoin(serviciosRealizados, eq(serviciosRealizados.id, pagos.servicioRealizadoId))
+    .leftJoin(serviciosCatalogo, eq(serviciosCatalogo.id, serviciosRealizados.servicioCatalogoId))
+    .leftJoin(citas, eq(citas.id, pagos.citaId))
+    .leftJoin(servicioDeLaCita, eq(servicioDeLaCita.id, citas.servicioCatalogoId))
+    .leftJoin(ventasMostrador, eq(ventasMostrador.id, pagos.ventaMostradorId))
+    .where(donde)
+    .orderBy(asc(tipo === "cobro" ? pagos.createdAt : pagos.canceladoAt))
+    .all();
+
+  return filas.map((f) => {
+    const servicio = f.servicioNombre ?? f.servicioCitaNombre ?? "Servicio";
+    const descripcion =
+      f.concepto === "venta_mostrador"
+        ? `Venta ${f.ventaFolio ?? ""}`.trim()
+        : f.concepto === "anticipo"
+          ? `Anticipo · ${servicio}`
+          : servicio;
+    return {
+      id: f.id,
+      tipo,
+      // AJC-B3: el ajuste se fecha el día de la cancelación, no el del cobro.
+      fecha: tipo === "ajuste" && f.canceladoAt ? fechaLocalIso(f.canceladoAt instanceof Date ? f.canceladoAt : new Date(Number(f.canceladoAt))) : f.fecha,
+      hora: horaDe(tipo === "cobro" ? f.createdAt : f.canceladoAt),
+      clienteNombre: f.clienteNombre ?? null,
+      clienteCodigo: f.clienteCodigo ?? null,
+      nombreReferencia: f.nombreReferencia ?? null,
+      concepto: f.concepto,
+      descripcion,
+      metodoPago: f.metodoPago,
+      monto: tipo === "cobro" ? f.monto : -f.monto,
+      // Cobro de un corte pasado que después se canceló: sí contó en ESTE corte; su ajuste va en otro.
+      canceladoDespues: tipo === "cobro" && corteId !== null && f.estatus === "cancelado",
+      ventaMostradorId: f.ventaMostradorId ?? null,
+      citaId: f.citaServicioId ?? f.citaAnticipoId ?? null,
+    };
+  });
+}
+
+/** Pagos y ajustes que entrarían en el próximo corte (mismo criterio que calcularPendiente). */
+export async function detallePendiente(): Promise<PagoCorteRow[]> {
+  const db = getDb();
+  return [
+    ...filasDetalle(
+      db,
+      and(eq(pagos.fuente, "dinero"), eq(pagos.estatus, "cobrado"), isNull(pagos.corteId))!,
+      "cobro",
+      null,
+    ),
+    ...filasDetalle(
+      db,
+      and(
+        eq(pagos.fuente, "dinero"),
+        eq(pagos.estatus, "cancelado"),
+        isNotNull(pagos.corteId),
+        isNull(pagos.corteCancelacionId),
+      )!,
+      "ajuste",
+      null,
+    ),
+  ];
+}
+
+/**
+ * Pagos y ajustes que contó un corte ya registrado. La 0005 ligó los pagos a los cortes anteriores a
+ * ella; un corte sin filas es un corte que no tuvo pagos de dinero.
+ * Un pago cobrado y cancelado ANTES de este corte queda ligado por ambos lados (corte_id =
+ * corte_cancelacion_id, `ligarPagosACorteEnTx`) y el corte no lo contó (BR-011): se excluye.
+ */
+export async function detalleCorte(corteId: string): Promise<PagoCorteRow[]> {
+  const db = getDb();
+  return [
+    ...filasDetalle(
+      db,
+      and(
+        eq(pagos.fuente, "dinero"),
+        eq(pagos.corteId, corteId),
+        or(isNull(pagos.corteCancelacionId), ne(pagos.corteCancelacionId, corteId)),
+      )!,
+      "cobro",
+      corteId,
+    ),
+    ...filasDetalle(
+      db,
+      and(eq(pagos.fuente, "dinero"), eq(pagos.corteCancelacionId, corteId), ne(pagos.corteId, corteId))!,
+      "ajuste",
+      corteId,
+    ),
+  ];
 }

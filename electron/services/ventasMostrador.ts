@@ -94,6 +94,10 @@ export async function registrarVenta(
       const p = prods.find((x) => x.id === id);
       if (!p) throw new Error("Uno de los productos ya no existe.");
       if (!p.activo) throw new Error(`${p.nombre} está desactivado; no se puede vender.`);
+      // 0009: los productos de uso en cabina no se venden aunque tengan precio (2026-12-01).
+      if (!p.seVendeMostrador) {
+        throw new Error(`${p.nombre} es de uso en cabina. Márcalo como "Se vende en mostrador" para venderlo.`);
+      }
     }
     for (const l of input.lineas) {
       if (!(l.precioUnitario > 0)) throw new Error("El precio debe ser mayor a $0. Para regalar, usa un descuento de cortesía.");

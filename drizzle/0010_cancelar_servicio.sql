@@ -1,0 +1,86 @@
+-- =============================================================================
+-- 0010_cancelar_servicio.sql — Bellora Dashboard — Un servicio ya cerrado se puede cancelar (cita
+-- duplicada, error al capturar) y queda como registro con su motivo, en vez de quedar como deuda
+-- =============================================================================
+-- CONTEXTO Y EVIDENCIA
+-- Hoy un servicio cerrado no tiene reversa: `eliminarCita` y `cambiarEstadoCita` lo rechazan
+-- (electron/services/citas.ts). Pendiente CIT-C1 desde 2026-11-04 (.notes/evidencia-cit-m1-m2-
+-- 2026-11-04.md, Decisión C). Spec: .notes/spec-cancelar-servicio-cerrado-2026-12-01.md (§21.2).
+-- Gate: .notes/gate-001-cancelar-servicio-cerrado-2026-12-01.md (PASS WITH CONDITIONS, 8).
+-- Auditoría: .notes/auditoria-cancelar-servicio-cerrado-2026-12-01.md (CSC-*).
+--
+--   Caso real (2026-12): una cita se capturó y se cerró dos veces. La cosmetóloga canceló el pago
+--   del duplicado ("doble"); el servicio duplicado quedó vivo, sin pago, y apareció como deuda de la
+--   clienta en Cuentas por cobrar y con "Debe" en su cita. Además su inventario se descontó dos
+--   veces. Con 0010 el duplicado se cancela, deja de deber y, si se elige, su inventario regresa.
+--
+-- Precedente: las cancelaciones de la casa guardan sus datos en el propio documento:
+-- ventas_mostrador (cancelada_at, motivo_cancelacion, cancelada_por; 0008), pagos (0005).
+--
+-- -----------------------------------------------------------------------------
+-- QUÉ CAMBIA
+-- -----------------------------------------------------------------------------
+--   A) servicios_realizados gana cuatro columnas nullable, con ADD (la tabla NO se recrea):
+--        * cancelado_at (timestamp), motivo_cancelacion (texto), cancelado_por (usuario, ON DELETE
+--          set null), inventario_devuelto (boolean: true devuelto, false conservado, NULL sin
+--          productos).
+--   B) `estatus` admite el valor 'cancelado' (no hay CHECK: los valores viven en el código, como en
+--      0004–0009). Único escritor: serviciosRealizados.cancelarServicioCerradoEnTx.
+--
+-- No se toca: pagos, salidas, descuentos ni citas existentes. Ningún servicio queda cancelado por
+-- esta migración.
+--
+-- -----------------------------------------------------------------------------
+-- DECISIONES DELIBERADAS (para que nadie las "arregle" por accidente)
+-- -----------------------------------------------------------------------------
+--   1) NO se recrea servicios_realizados: pagos y descuentos_servicio la referencian con RESTRICT
+--      (0008) y migrate() corre con foreign_keys = ON; recrearla dentro de la migración dispararía
+--      esas FKs (Gate, §21.2 y condición 2).
+--   2) `ON DELETE set null` en cancelado_por se agregó a mano a la línea que generó drizzle-kit, que
+--      lo omitió (igual que en 0004). Así la BD coincide con schema.ts y con
+--      ventas_mostrador.cancelada_por (0008). SQLite lo admite en un ADD COLUMN con default NULL.
+--   3) Sin backfill: las filas existentes quedan con NULL y nada cambia de significado.
+--   4) Una migración, un cambio: la marca "Se vende en mostrador" es la 0009, aparte.
+--
+-- -----------------------------------------------------------------------------
+-- ADVERTENCIA — LO QUE ESTA MIGRACIÓN NO PUEDE ARREGLAR
+-- -----------------------------------------------------------------------------
+-- No cancela nada por sí misma: el duplicado del incidente se cancela desde la app (detalle de la
+-- cita → "Cancelar servicio…"). Los lectores que deben excluir el estatus nuevo ya filtran
+-- estatus = 'cerrado' (censo en la evidencia de CIT-C1).
+--
+-- -----------------------------------------------------------------------------
+-- ORDEN DE APLICACIÓN
+-- -----------------------------------------------------------------------------
+-- 0009 → 0010 (Gate, condición 2: la 0009 se generó y se registró en el journal antes, sola).
+-- TRANSACCIÓN: el migrador de drizzle (electron/db/index.ts, migrate()) aplica todas las pendientes
+-- en un solo BEGIN; antes, electron/db/index.ts copia la BD a cabina_antes_de_migrar_<fecha>.sqlite3.
+-- Convenciones: idénticas a 0004–0009 (español, valores de estatus en el código, nunca borrar).
+-- =============================================================================
+
+ALTER TABLE `servicios_realizados` ADD `cancelado_at` integer;--> statement-breakpoint
+ALTER TABLE `servicios_realizados` ADD `motivo_cancelacion` text;--> statement-breakpoint
+ALTER TABLE `servicios_realizados` ADD `cancelado_por` text REFERENCES usuarios(id) ON DELETE set null;--> statement-breakpoint
+ALTER TABLE `servicios_realizados` ADD `inventario_devuelto` integer;
+
+-- =============================================================================
+-- VERIFICACIÓN MANUAL (después de aplicar; sobre una COPIA, nunca sobre la BD real)
+-- =============================================================================
+-- 1) Estructura y FK
+--    SELECT name FROM pragma_table_info('servicios_realizados') WHERE name IN
+--      ('cancelado_at','motivo_cancelacion','cancelado_por','inventario_devuelto');
+--    -- Esperado: 4 filas
+--    SELECT "table", on_delete FROM pragma_foreign_key_list('servicios_realizados') WHERE "from" = 'cancelado_por';
+--    -- Esperado: usuarios | SET NULL
+--
+-- 2) No retroactiva ni destructiva
+--    SELECT COUNT(*) FROM servicios_realizados WHERE estatus = 'cancelado' OR cancelado_at IS NOT NULL;
+--    -- Esperado: 0
+--    -- El conteo de servicios_realizados es el mismo antes y después.
+--    PRAGMA integrity_check;  -- Esperado: ok
+--    PRAGMA foreign_key_check;  -- Esperado: 0 filas
+--
+-- 3) Prueba funcional: T1–T12 y AC-008 con los servicios reales sobre una BD de prueba
+--    (.notes/evidencia-cancelar-servicio-cerrado-2026-12-01.md). La BD de prueba se descarta.
+-- =============================================================================
+-- fin 0010_cancelar_servicio.sql

@@ -64,6 +64,20 @@
       "when": 1793994957745,
       "tag": "0008_venta_mostrador",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1796158384369,
+      "tag": "0009_productos_se_venden",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1796165883973,
+      "tag": "0010_cancelar_servicio",
+      "breakpoints": true
     }
   ]
 }

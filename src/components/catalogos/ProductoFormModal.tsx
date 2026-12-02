@@ -34,6 +34,7 @@ const VACIO: ProductoInput = {
   contenidoCantidad: null,
   contenidoUnidad: "",
   modoConsumo: "pieza",
+  seVendeMostrador: false,
   activo: true,
   observaciones: "",
 };
@@ -53,6 +54,7 @@ function desde(p: Producto): ProductoInput {
     contenidoCantidad: p.contenidoCantidad,
     contenidoUnidad: p.contenidoUnidad ?? "",
     modoConsumo: p.modoConsumo === "contenido" ? "contenido" : "pieza",
+    seVendeMostrador: p.seVendeMostrador,
     activo: p.activo,
     observaciones: p.observaciones ?? "",
   };
@@ -237,6 +239,23 @@ export function ProductoFormModal({
               />
             </div>
           </div>
+
+          {/* 0009: separa lo que se vende de lo que se usa en cabina (2026-12-01). */}
+          <label className="flex items-start gap-2 rounded-xl border border-beige-300 bg-beige-100/60 p-3 text-sm text-ink-700">
+            <input
+              type="checkbox"
+              className="mt-0.5"
+              checked={form.seVendeMostrador ?? false}
+              onChange={(e) => setForm({ ...form, seVendeMostrador: e.target.checked })}
+            />
+            <span>
+              <span className="font-medium text-ink-900">Se vende en mostrador</span>
+              <span className="block text-xs text-ink-500">
+                Aparece en Ventas y en los productos vendidos al cerrar una cita. Déjalo sin marcar si es de uso en
+                cabina.
+              </span>
+            </span>
+          </label>
 
           <p className="mt-2 text-xs font-semibold uppercase tracking-wide text-ink-500">Presentación</p>
           {/* La pieza en la que se cuenta el stock y, opcionalmente, su contenido. */}

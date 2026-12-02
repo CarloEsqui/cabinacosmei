@@ -79,7 +79,8 @@ function Vender({ repetirId, clienteId, atajo }: { repetirId: string | null; cli
         clienteId: activa ? original.clienteId! : undefined,
         nombreReferencia: original.clienteId ? undefined : (original.nombreReferencia ?? undefined),
         lineas: original.lineas
-          .filter((l) => productos.some((p) => p.id === l.productoId && p.activo))
+          // Solo lo que hoy sigue activo y a la venta (0009): lo que pasó a uso en cabina se omite.
+          .filter((l) => productos.some((p) => p.id === l.productoId && p.activo && p.seVendeMostrador))
           .reduce<NonNullable<InicioVenta["lineas"]>>((acc, l) => {
             // Una línea partida en dos precios se vuelve a juntar en una.
             const previa = acc.find((x) => x.productoId === l.productoId);

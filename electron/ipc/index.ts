@@ -49,6 +49,7 @@ import {
   cancelacionInventarioSchema,
   citasFiltroSchema,
   cierreCitaInputSchema,
+  cancelarServicioInputSchema,
   abonoInputSchema,
   anticipoInputSchema,
   esEfectivo,
@@ -180,6 +181,10 @@ export function registrarIpc(): void {
   ipcMain.handle("productos:setActivo", (_e, id: string, activo: boolean) =>
     productosService.setActivoProducto(id, activo, usuarioActualId() ?? undefined),
   );
+  ipcMain.handle("productos:setVentaMostrador", (_e, id: unknown, seVende: unknown) => {
+    if (typeof id !== "string" || typeof seVende !== "boolean") throw new Error("Datos no válidos.");
+    return productosService.setVentaMostradorProducto(id, seVende, usuarioActualId() ?? undefined);
+  });
 
   // -- Inventario -------------------------------------------------------------
   ipcMain.handle("inventario:resumen", () => inventarioService.resumenInventario());
@@ -288,6 +293,10 @@ export function registrarIpc(): void {
   );
   ipcMain.handle("serviciosRealizados:obtenerDetalle", (_e, servicioRealizadoId: string) =>
     serviciosRealizadosService.obtenerDetalle(servicioRealizadoId),
+  );
+  // CIT-C1: cancelar un servicio cerrado (mismo patrón que ventas:cancelar).
+  ipcMain.handle("serviciosRealizados:cancelar", (_e, input) =>
+    serviciosRealizadosService.cancelarServicioCerrado(cancelarServicioInputSchema.parse(input), usuarioActualId() ?? undefined),
   );
 
   // -- Archivos -----------------------------------------------------------------
@@ -467,6 +476,11 @@ export function registrarIpc(): void {
   ipcMain.handle("corte:registrar", () => corteService.registrarCorte(usuarioActualId() ?? undefined));
   ipcMain.handle("corte:historial", () => corteService.listarHistorial());
   ipcMain.handle("corte:resumenDesde", (_e, fechaIso: string) => corteService.resumenDesde(fechaIso));
+  ipcMain.handle("corte:detallePendiente", () => corteService.detallePendiente());
+  ipcMain.handle("corte:detalle", (_e, corteId: unknown) => {
+    if (typeof corteId !== "string" || !corteId) throw new Error("Corte no válido.");
+    return corteService.detalleCorte(corteId);
+  });
 
   // -- Dashboard ----------------------------------------------------------------
   ipcMain.handle("dashboard:resumen", () => dashboardService.resumenDashboard());
